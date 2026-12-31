@@ -4,23 +4,6 @@ import XCTest
 @MainActor
 final class SettingsMemoryTests: XCTestCase {
     
-    var fixture: IsolatedSettingsFixture!
-    
-    override func setUp() {
-        super.setUp()
-        MainActor.assumeIsolated {
-            fixture = IsolatedSettingsFixture()
-        }
-    }
-    
-    override func tearDown() {
-        MainActor.assumeIsolated {
-            fixture.cleanup()
-            fixture = nil
-        }
-        super.tearDown()
-    }
-    
     func testSnapshotSerializationAndRoundTrip() throws {
         let original = SettingsSnapshot(
             schemaVersion: 1,
@@ -108,6 +91,8 @@ final class SettingsMemoryTests: XCTestCase {
     }
     
     func testPersistenceSurvivesRelaunch() throws {
+        let fixture = IsolatedSettingsFixture()
+        defer { fixture.cleanup() }
         // 1. Mutate settings in the active fixture store
         fixture.store.layoutMode = .tall
         fixture.store.defaultColumnWidthRatio = 0.72
@@ -136,6 +121,8 @@ final class SettingsMemoryTests: XCTestCase {
     }
     
     func testMemoryRecoversWhenUserDefaultsIsWiped() throws {
+        let fixture = IsolatedSettingsFixture()
+        defer { fixture.cleanup() }
         // 1. Configure preferences
         fixture.store.layoutMode = .grid
         fixture.store.defaultColumnWidthRatio = 0.8
@@ -155,6 +142,8 @@ final class SettingsMemoryTests: XCTestCase {
     }
     
     func testBaselineProfileSaveAndRestore() throws {
+        let fixture = IsolatedSettingsFixture()
+        defer { fixture.cleanup() }
         // 1. Set favorite preferred baseline
         fixture.store.layoutMode = .scrollStrip
         fixture.store.defaultColumnWidthRatio = 0.618 // Golden ratio
