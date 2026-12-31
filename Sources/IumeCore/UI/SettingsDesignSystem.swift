@@ -7,6 +7,7 @@ import AppKit
 public enum SettingsPaneID: String, CaseIterable, Identifiable, Hashable {
     case general
     case strip
+    case tabs
     case motion
     case appearance
     case shortcuts
@@ -19,11 +20,12 @@ public enum SettingsPaneID: String, CaseIterable, Identifiable, Hashable {
     var title: String {
         switch self {
         case .general: return "General"
-        case .strip: return "Strip & Layout"
-        case .motion: return "Motion"
-        case .appearance: return "Appearance"
+        case .strip: return "Layout & Strip"
+        case .tabs: return "Tabs & Grouping"
+        case .motion: return "Motion & Physics"
+        case .appearance: return "Visuals & HUD"
         case .shortcuts: return "Shortcuts"
-        case .rules: return "Application Rules"
+        case .rules: return "Rules"
         case .macSetup: return "Mac Setup"
         case .diagnostics: return "Diagnostics"
         }
@@ -33,8 +35,9 @@ public enum SettingsPaneID: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .general: return "Start Iume, log it in automatically, and grant system access."
         case .strip: return "Window spacing, column width, screen margins, and per-display control."
+        case .tabs: return "Browser-style tab grouping, tab motion effects, and strip navigation."
         case .motion: return "Trackpad physics, animation timing, and scrolling behaviour."
-        case .appearance: return "On-screen overlays and focus cues."
+        case .appearance: return "On-screen overlays, focus cues, endless loop, and audio."
         case .shortcuts: return "Keyboard control of the strip."
         case .rules: return "Apps and windows that Iume should leave alone."
         case .macSetup: return "Check this Mac for settings that conflict with the strip."
@@ -46,6 +49,7 @@ public enum SettingsPaneID: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .general: return "gearshape"
         case .strip: return "rectangle.split.2x1"
+        case .tabs: return "rectangle.stack"
         case .motion: return "hand.draw"
         case .appearance: return "eye"
         case .shortcuts: return "keyboard"
@@ -59,7 +63,7 @@ public enum SettingsPaneID: String, CaseIterable, Identifiable, Hashable {
     var section: String? {
         switch self {
         case .general, .diagnostics: return nil
-        case .strip, .motion: return "Window Management"
+        case .strip, .tabs, .motion: return "Window Management"
         case .appearance, .shortcuts: return "Interface"
         case .rules, .macSetup: return "System"
         }
@@ -68,10 +72,11 @@ public enum SettingsPaneID: String, CaseIterable, Identifiable, Hashable {
     /// Extra terms so sidebar search finds the pane by concept, not just title.
     var searchTerms: String {
         switch self {
-        case .general: return "launch login start accessibility permission enable status"
+        case .general: return "launch login start accessibility permission enable status kickstart"
         case .strip: return "gap margin spacing column width ratio displays monitor arrangement insert center"
+        case .tabs: return "tab group stack detach haptics effects navigation wrap cycle full width"
         case .motion: return "scroll trackpad smoothness physics animation duration momentum speed gestures"
-        case .appearance: return "minimap hud focus border dim overlay visual highlight floating"
+        case .appearance: return "minimap hud focus border dim overlay visual highlight floating loop audio"
         case .shortcuts: return "keyboard hotkey key bindings chords navigation"
         case .rules: return "exclude ignore floating applications bundles"
         case .macSetup: return "compat checker mission control stage manager tiling conflicts health"
@@ -96,12 +101,20 @@ public final class SettingsRouter: ObservableObject {
 
     public static let notification = Notification.Name("com.iume.settings.requestPane")
 
+    @Published public var requestedPane: SettingsPaneID?
+
     private init() {}
+
+    /// Opens a specific settings pane by persisting the request and notifying any open Settings window.
+    public func open(_ pane: SettingsPaneID) {
+        Self.request(pane)
+    }
 
     /// Writes the request to disk (covers cold launches) and posts it (covers an already-open window).
     public static func request(_ pane: SettingsPaneID) {
         let defaults = SettingsStore.applicationDefaults
         defaults.set(pane.rawValue, forKey: "iume.settings.requestedPane")
+        shared.requestedPane = pane
         NotificationCenter.default.post(name: notification, object: nil)
     }
 
@@ -140,8 +153,7 @@ extension Color {
     static var settingsHairline: Color { Color(nsColor: .separatorColor).opacity(0.7) }
     /// Restrained card surface for grouped settings.
     static var settingsCard: Color { Color(nsColor: .controlBackgroundColor) }
-    static var settingsWindow: Color { Color(nsColor: .windowBackgroundColor) }
-    static var settingsWell: Color { Color(nsColor: .textBackgroundColor) }
+    static var settingsWell: Color { Color(nsColor: .textBackgroundColor).opacity(0.45) }
 }
 
 // MARK: - Pane scaffold
@@ -165,7 +177,6 @@ public struct SettingsPane<Content: View>: View {
             .padding(.bottom, 28)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(Color.settingsWindow)
     }
 }
 
@@ -444,18 +455,17 @@ public struct KeyCap: View {
         Text(glyph)
             .font(.system(size: 11, weight: .medium, design: .rounded))
             .foregroundStyle(.primary)
-            .frame(minWidth: 19)
-            .padding(.horizontal, 4)
+            .frame(minWidth: 20)
+            .padding(.horizontal, 5)
             .padding(.vertical, 2)
             .background(
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(Color.settingsCard)
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(.quaternary)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
                     .strokeBorder(Color.settingsHairline, lineWidth: 0.5)
             )
-            .shadow(color: .black.opacity(0.10), radius: 0.5, y: 0.5)
     }
 }
 
@@ -517,7 +527,7 @@ public struct PreviewSurface<Content: View>: View {
         content
             .frame(maxWidth: .infinity)
             .padding(10)
-            .background(Color.settingsWell, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .strokeBorder(Color.settingsHairline, lineWidth: 0.5)

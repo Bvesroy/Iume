@@ -67,6 +67,8 @@ public final class LaunchHUDController: ObservableObject {
         win.isMovableByWindowBackground = true
         win.isReleasedWhenClosed = false
         win.level = .floating
+        win.hidesOnDeactivate = false
+        win.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         win.contentView = hostingView
         win.minSize = NSSize(width: 480, height: 480)
         win.maxSize = NSSize(width: 600, height: 950)

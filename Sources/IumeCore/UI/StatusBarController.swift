@@ -171,6 +171,18 @@ public final class StatusBarController: NSObject {
         let closeTabItem = NSMenuItem(title: "Close Active Tab (⌃⌥⇧W)", action: #selector(closeTabAction), keyEquivalent: "")
         closeTabItem.target = self
         tabsMenu.addItem(closeTabItem)
+
+        let closeOtherTabsItem = NSMenuItem(title: "Close Other Tabs", action: #selector(closeOtherTabsAction), keyEquivalent: "")
+        closeOtherTabsItem.target = self
+        tabsMenu.addItem(closeOtherTabsItem)
+
+        let duplicateTabItem = NSMenuItem(title: "Duplicate Active Tab", action: #selector(duplicateTabAction), keyEquivalent: "")
+        duplicateTabItem.target = self
+        tabsMenu.addItem(duplicateTabItem)
+
+        let renameTabItem = NSMenuItem(title: "Rename Active Tab...", action: #selector(renameTabAction), keyEquivalent: "")
+        renameTabItem.target = self
+        tabsMenu.addItem(renameTabItem)
         
         tabsMenu.addItem(NSMenuItem.separator())
         
@@ -191,6 +203,10 @@ public final class StatusBarController: NSObject {
         let ungroupTabsItem = NSMenuItem(title: "Ungroup All Tabs (⌃⌥⇧U)", action: #selector(ungroupTabsAction), keyEquivalent: "")
         ungroupTabsItem.target = self
         tabsMenu.addItem(ungroupTabsItem)
+
+        let collapseGroupItem = NSMenuItem(title: "Toggle Collapse Tab Group", action: #selector(toggleCollapseTabGroupAction), keyEquivalent: "")
+        collapseGroupItem.target = self
+        tabsMenu.addItem(collapseGroupItem)
         
         let pinTabBarItem = NSMenuItem(title: "Keep Tab Bar Visible (⌃⌥⇧P)", action: #selector(toggleTabBarPinAction), keyEquivalent: "")
         pinTabBarItem.target = self
@@ -198,7 +214,7 @@ public final class StatusBarController: NSObject {
         
         tabsMenu.addItem(NSMenuItem.separator())
         
-        let tabSameAppItem = NSMenuItem(title: "Group Same-App Windows (⌃⌥T)", action: #selector(tabSameAppAction), keyEquivalent: "")
+        let tabSameAppItem = NSMenuItem(title: "Group Same-App Windows", action: #selector(tabSameAppAction), keyEquivalent: "")
         tabSameAppItem.target = self
         tabsMenu.addItem(tabSameAppItem)
         
@@ -217,6 +233,11 @@ public final class StatusBarController: NSObject {
         cycleTabsItem.state = settings.cycleTabsBeforeColumns ? .on : .off
         cycleTabsItem.target = self
         tabsMenu.addItem(cycleTabsItem)
+
+        let workspaceTabBarItem = NSMenuItem(title: "Workspace Tab Bar", action: #selector(toggleWorkspaceTabBar), keyEquivalent: "")
+        workspaceTabBarItem.state = settings.workspaceTabBarEnabled ? .on : .off
+        workspaceTabBarItem.target = self
+        tabsMenu.addItem(workspaceTabBarItem)
         
         let tabsSubmenuItem = NSMenuItem(title: "Tabs", action: nil, keyEquivalent: "")
         tabsSubmenuItem.submenu = tabsMenu
@@ -470,6 +491,55 @@ public final class StatusBarController: NSObject {
     @objc private func closeTabAction() {
         WorkspaceManager.shared.closeActiveTab()
     }
+
+    @objc private func closeOtherTabsAction() {
+        let wsManager = WorkspaceManager.shared
+        guard let ws = wsManager.workspaces[wsManager.activeDisplayId],
+              let colIdx = ws.focusedColumnIndex,
+              ws.columns.indices.contains(colIdx) else { return }
+        let col = ws.columns[colIdx]
+        guard let winId = col.activeWindowId ?? col.windowIds.first else { return }
+        wsManager.closeOtherTabs(windowId: winId, inColumnWithId: col.id)
+    }
+
+    @objc private func duplicateTabAction() {
+        let wsManager = WorkspaceManager.shared
+        guard let ws = wsManager.workspaces[wsManager.activeDisplayId],
+              let colIdx = ws.focusedColumnIndex,
+              ws.columns.indices.contains(colIdx) else { return }
+        let col = ws.columns[colIdx]
+        guard let winId = col.activeWindowId ?? col.windowIds.first else { return }
+        wsManager.duplicateTab(windowId: winId, inColumnWithId: col.id)
+    }
+
+    @objc private func renameTabAction() {
+        let wsManager = WorkspaceManager.shared
+        guard let ws = wsManager.workspaces[wsManager.activeDisplayId],
+              let colIdx = ws.focusedColumnIndex,
+              ws.columns.indices.contains(colIdx) else { return }
+        let col = ws.columns[colIdx]
+        guard let winId = col.activeWindowId ?? col.windowIds.first else { return }
+
+        let alert = NSAlert()
+        alert.messageText = "Rename Active Tab"
+        alert.informativeText = "Enter a custom title (leave empty to reset):"
+        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        input.stringValue = col.customTabTitles[winId] ?? ""
+        alert.accessoryView = input
+        alert.addButton(withTitle: "Rename")
+        alert.addButton(withTitle: "Cancel")
+        if alert.runModal() == .alertFirstButtonReturn {
+            wsManager.renameTab(windowId: winId, inColumnWithId: col.id, newTitle: input.stringValue)
+        }
+    }
+
+    @objc private func toggleCollapseTabGroupAction() {
+        let wsManager = WorkspaceManager.shared
+        guard let ws = wsManager.workspaces[wsManager.activeDisplayId],
+              let colIdx = ws.focusedColumnIndex,
+              ws.columns.indices.contains(colIdx) else { return }
+        wsManager.toggleCollapseTabGroup(inColumnWithId: ws.columns[colIdx].id)
+    }
     
     @objc private func nextTabAction() {
         WorkspaceManager.shared.cycleTabInFocusedColumn(forward: true)
@@ -518,6 +588,12 @@ public final class StatusBarController: NSObject {
         SettingsStore.shared.cycleTabsBeforeColumns.toggle()
         rebuildMenu()
     }
+
+    @objc private func toggleWorkspaceTabBar() {
+        SettingsStore.shared.workspaceTabBarEnabled.toggle()
+        WorkspaceManager.shared.applyLayout(animated: true)
+        rebuildMenu()
+    }
     
     @objc private func toggleLoopMode() {
         SettingsStore.shared.loopMode.toggle()
@@ -548,8 +624,11 @@ public final class StatusBarController: NSObject {
         let hostingController = NSHostingController(rootView: SettingsView())
         let window = NSWindow(contentViewController: hostingController)
         window.title = "Iume Settings"
-        window.styleMask = [.titled, .closable, .miniaturizable]
-        window.setContentSize(CGSize(width: 700, height: 590))
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+        window.setContentSize(CGSize(width: SettingsMetrics.defaultWindowWidth, height: SettingsMetrics.defaultWindowHeight))
+        window.minSize = NSSize(width: SettingsMetrics.windowMinWidth, height: SettingsMetrics.windowMinHeight)
+        window.titlebarAppearsTransparent = false
+        window.toolbarStyle = .automatic
         window.center()
         window.isReleasedWhenClosed = false
         self.settingsWindow = window
@@ -559,33 +638,13 @@ public final class StatusBarController: NSObject {
         NSApp.activate(ignoringOtherApps: true)
     }
     
-    private var setupWindow: NSWindow?
-    
     @objc private func sendToNextDisplayAction() {
         WorkspaceManager.shared.sendFocusedColumnToNextDisplay()
     }
     
     @objc public func openMacSetup() {
-        NSApp.setActivationPolicy(.regular)
-        if let window = setupWindow {
-            window.orderFrontRegardless()
-            window.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
-            return
-        }
-        
-        let hostingController = NSHostingController(rootView: MacSetupView())
-        let window = NSWindow(contentViewController: hostingController)
-        window.title = "Mac Setup & Conflict Checker"
-        window.styleMask = [.titled, .closable, .miniaturizable]
-        window.setContentSize(CGSize(width: 700, height: 550))
-        window.center()
-        window.isReleasedWhenClosed = false
-        self.setupWindow = window
-        
-        window.orderFrontRegardless()
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        SettingsRouter.shared.open(.macSetup)
+        openSettings()
     }
     
     @objc private func dumpDiagnosticsAction() {
@@ -606,7 +665,8 @@ public final class StatusBarController: NSObject {
     }
     
     @objc private func quitApp() {
-        WorkspaceManager.shared.stop()
+        WorkspaceManager.shared.stop(preserveEnabledState: true)
+        SettingsStore.shared.flushMemoryToDisk()
         NSApplication.shared.terminate(nil)
     }
 }

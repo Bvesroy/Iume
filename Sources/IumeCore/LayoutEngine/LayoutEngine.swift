@@ -339,20 +339,30 @@ public struct LayoutEngine: Sendable {
         smartWindowMargins: Bool = false,
         loopMode: Bool = false,
         manualFrames: [WindowId: CGRect] = [:],
-        customBoxFrames: [WindowId: CGRect] = [:]
+        customBoxFrames: [WindowId: CGRect] = [:],
+        topInset: CGFloat = 0
     ) -> LayoutComputation {
         var targetFrames: [WindowId: CGRect] = [:]
         guard !columns.isEmpty else {
             return LayoutComputation(targetFrames: [:], totalStripWidth: 0, targetViewportOffset: 0)
         }
         
+        let effectiveVisibleFrame = topInset > 0
+            ? CGRect(
+                x: visibleFrame.origin.x,
+                y: visibleFrame.origin.y + topInset,
+                width: visibleFrame.width,
+                height: max(100, visibleFrame.height - topInset)
+            )
+            : visibleFrame
+        
         let totalManagedWindows = columns.reduce(0) { $0 + $1.windowIds.count }
         let shouldCollapseMargins = (smartWindowMargins && totalManagedWindows <= 1) || (disablePaddingOnBuiltinDisplay && isBuiltinDisplay)
         let margins = shouldCollapseMargins ? EdgeMargins.zero : (edgeMargins ?? self.edgeMargins)
         let effectiveGap = (smartWindowMargins && totalManagedWindows <= 1) ? 0.0 : (gap ?? self.windowGap)
         
-        let usableWidth = max(200, visibleFrame.width - margins.left - margins.right)
-        let usableHeight = max(100, visibleFrame.height - margins.top - margins.bottom)
+        let usableWidth = max(200, effectiveVisibleFrame.width - margins.left - margins.right)
+        let usableHeight = max(100, effectiveVisibleFrame.height - margins.top - margins.bottom)
         
         // Manual / Free Layout: every window keeps the exact frame the user gave it.
         // Windows without a stored frame inherit their current physical frame, so switching
@@ -391,17 +401,17 @@ public struct LayoutEngine: Sendable {
             var frames: [WindowId: CGRect]
             switch layoutMode {
             case .grid:
-                frames = boxEngine.computeGridLayout(windowIds: openWindowIds, in: visibleFrame)
+                frames = boxEngine.computeGridLayout(windowIds: openWindowIds, in: effectiveVisibleFrame)
             case .tall:
-                frames = boxEngine.computeTallLayout(windowIds: openWindowIds, in: visibleFrame)
+                frames = boxEngine.computeTallLayout(windowIds: openWindowIds, in: effectiveVisibleFrame)
             case .wide:
-                frames = boxEngine.computeWideLayout(windowIds: openWindowIds, in: visibleFrame)
+                frames = boxEngine.computeWideLayout(windowIds: openWindowIds, in: effectiveVisibleFrame)
             case .bsp:
-                frames = boxEngine.computeBSPLayout(windowIds: openWindowIds, in: visibleFrame)
+                frames = boxEngine.computeBSPLayout(windowIds: openWindowIds, in: effectiveVisibleFrame)
             case .row:
-                frames = boxEngine.computeRowLayout(windowIds: openWindowIds, in: visibleFrame)
+                frames = boxEngine.computeRowLayout(windowIds: openWindowIds, in: effectiveVisibleFrame)
             case .column:
-                frames = boxEngine.computeColumnLayout(windowIds: openWindowIds, in: visibleFrame)
+                frames = boxEngine.computeColumnLayout(windowIds: openWindowIds, in: effectiveVisibleFrame)
             default:
                 frames = [:]
             }
@@ -439,9 +449,9 @@ public struct LayoutEngine: Sendable {
         )
         
         var parkedWindowIds: Set<WindowId> = []
-        let minVisibleX = visibleFrame.origin.x + margins.left
+        let minVisibleX = effectiveVisibleFrame.origin.x + margins.left
         let maxVisibleX = minVisibleX + usableWidth
-        let baseOriginY = visibleFrame.origin.y + margins.top
+        let baseOriginY = effectiveVisibleFrame.origin.y + margins.top
         
         var activeStripX: CGFloat = 0.0
         for column in columns {
@@ -598,9 +608,9 @@ public struct LayoutEngine: Sendable {
     ) -> Int? {
         var targetColIndex: Int? = nil
         
-        for (idx, col) in columns.enumerated() {
-            if let winIdx = col.windowIds.firstIndex(of: windowId) {
-                columns[idx].windowIds.remove(at: winIdx)
+        for idx in columns.indices {
+            if columns[idx].removeWindow(windowId) {
+                columns[idx].normalizeTabPresentation()
                 targetColIndex = idx
                 break
             }
@@ -1077,7 +1087,8 @@ public struct LayoutEngine: Sendable {
         viewportOffset: CGFloat,
         visibleFrame: CGRect,
         gap: CGFloat? = nil,
-        margins: EdgeMargins? = nil
+        margins: EdgeMargins? = nil,
+        topInset: CGFloat = 0
     ) -> [UUID: ColumnScreenFrame] {
         let effectiveGap = gap ?? windowGap
         let effectiveMargins = margins ?? edgeMargins
@@ -1109,10 +1120,10 @@ public struct LayoutEngine: Sendable {
             }
             let frame = CGRect(
                 x: screenX,
-                y: visibleFrame.minY + effectiveMargins.top,
+                y: visibleFrame.minY + topInset + effectiveMargins.top,
                 width: colWidth,
                 height: max(PureStripLayoutEngine.tabBarHeight,
-                             visibleFrame.height - effectiveMargins.top - effectiveMargins.bottom)
+                             visibleFrame.height - topInset - effectiveMargins.top - effectiveMargins.bottom)
             )
             result[column.id] = ColumnScreenFrame(columnId: column.id, frame: frame, isParked: isParked)
         }
@@ -1230,13 +1241,19 @@ public struct LayoutEngine: Sendable {
               columns[fromColumnIndex].windowIds.contains(windowId) else { return nil }
         
         let sourceWidth = columns[fromColumnIndex].width
+        let customTitle = columns[fromColumnIndex].customTabTitles[windowId]
+        let customColor = columns[fromColumnIndex].customTabColors[windowId]
+        let isLocked = columns[fromColumnIndex].isLocked(windowId)
         columns[fromColumnIndex].removeWindow(windowId)
         columns[fromColumnIndex].normalizeTabPresentation()
         
         let detached = WindowColumn(
             windowIds: [windowId],
             width: sourceWidth,
-            presentationMode: .stacked
+            presentationMode: .stacked,
+            lockedWindowIds: isLocked ? [windowId] : [],
+            customTabTitles: customTitle.map { [windowId: $0] } ?? [:],
+            customTabColors: customColor.map { [windowId: $0] } ?? [:]
         )
         let insertIndex = fromColumnIndex + 1
         columns.insert(detached, at: insertIndex)
@@ -1255,7 +1272,14 @@ public struct LayoutEngine: Sendable {
         
         let source = columns[columnIndex]
         let replacement: [WindowColumn] = source.windowIds.map { windowId in
-            WindowColumn(windowIds: [windowId], width: source.width, presentationMode: .stacked)
+            WindowColumn(
+                windowIds: [windowId],
+                width: source.width,
+                presentationMode: .stacked,
+                lockedWindowIds: source.isLocked(windowId) ? [windowId] : [],
+                customTabTitles: source.customTabTitles[windowId].map { [windowId: $0] } ?? [:],
+                customTabColors: source.customTabColors[windowId].map { [windowId: $0] } ?? [:]
+            )
         }
         columns.replaceSubrange(columnIndex...columnIndex, with: replacement)
         return Array(columnIndex..<(columnIndex + replacement.count))
@@ -1306,6 +1330,7 @@ public struct LayoutEngine: Sendable {
               columns[fromColumnIndex].windowIds.contains(windowId) else { return nil }
         
         let customTitle = columns[fromColumnIndex].customTabTitles[windowId]
+        let customColor = columns[fromColumnIndex].customTabColors[windowId]
         let isLocked = columns[fromColumnIndex].isLocked(windowId)
         
         columns[fromColumnIndex].removeWindow(windowId)
@@ -1332,6 +1357,9 @@ public struct LayoutEngine: Sendable {
         
         if let customTitle {
             columns[adjustedTargetColIndex].setCustomTitle(customTitle, for: windowId)
+        }
+        if let customColor {
+            columns[adjustedTargetColIndex].setCustomColor(customColor, for: windowId)
         }
         if isLocked {
             columns[adjustedTargetColIndex].lockedWindowIds.insert(windowId)
@@ -1362,12 +1390,94 @@ public struct LayoutEngine: Sendable {
         guard columnIndex >= 0, columnIndex < columns.count else { return [] }
         return columns[columnIndex].closeWindowsToRight(of: windowId)
     }
+    
+    /// Groups the specified windows into a single named, colored `.tabbed` column in `columns`,
+    /// preserving per-tab titles, colors, and lock states. Returns the new column's UUID.
+    @discardableResult
+    public func createTabGroup(
+        windowIds: [WindowId],
+        name: String?,
+        colorHex: String?,
+        columns: inout [WindowColumn]
+    ) -> UUID? {
+        var uniqueIds: [WindowId] = []
+        var seenIds = Set<WindowId>()
+        for id in windowIds where seenIds.insert(id).inserted {
+            uniqueIds.append(id)
+        }
+        guard !uniqueIds.isEmpty else { return nil }
+        
+        var anchorColumnIndex: Int? = nil
+        var groupWidth: CGFloat = 800
+        var preservedTitles: [WindowId: String] = [:]
+        var preservedColors: [WindowId: String] = [:]
+        var preservedLocked = Set<WindowId>()
+        
+        for (colIdx, col) in columns.enumerated() {
+            if anchorColumnIndex == nil, col.windowIds.contains(where: { seenIds.contains($0) }) {
+                anchorColumnIndex = colIdx
+                groupWidth = col.width
+            }
+            for winId in uniqueIds where col.windowIds.contains(winId) {
+                if let title = col.customTabTitles[winId] {
+                    preservedTitles[winId] = title
+                }
+                if let color = col.customTabColors[winId] {
+                    preservedColors[winId] = color
+                }
+                if col.isLocked(winId) {
+                    preservedLocked.insert(winId)
+                }
+            }
+        }
+        
+        let rawInsertIndex = anchorColumnIndex ?? columns.count
+        var removedEmptyBeforeAnchor = 0
+        for colIdx in columns.indices {
+            var removedAny = false
+            for winId in uniqueIds {
+                if columns[colIdx].removeWindow(winId) {
+                    removedAny = true
+                }
+            }
+            if removedAny {
+                columns[colIdx].normalizeTabPresentation()
+                if columns[colIdx].windowIds.isEmpty && colIdx < rawInsertIndex {
+                    removedEmptyBeforeAnchor += 1
+                }
+            }
+        }
+        columns.removeAll { $0.windowIds.isEmpty }
+        
+        let trimmedName = name?.trimmingCharacters(in: .whitespaces)
+        let normalizedName = (trimmedName?.isEmpty == false) ? trimmedName : nil
+        let trimmedColor = colorHex?.trimmingCharacters(in: .whitespaces)
+        let normalizedColor = (trimmedColor?.isEmpty == false) ? trimmedColor : nil
+        
+        let groupColumn = WindowColumn(
+            windowIds: uniqueIds,
+            width: groupWidth,
+            presentationMode: .tabbed,
+            activeWindowIndex: 0,
+            tabBarPinned: uniqueIds.count == 1,
+            customGroupName: normalizedName,
+            customColorHex: normalizedColor,
+            lockedWindowIds: preservedLocked,
+            customTabTitles: preservedTitles,
+            customTabColors: preservedColors
+        )
+        
+        let insertIndex = max(0, min(rawInsertIndex - removedEmptyBeforeAnchor, columns.count))
+        columns.insert(groupColumn, at: insertIndex)
+        return groupColumn.id
+    }
 }
 
 /// Pure mathematical layout calculator supporting 3 Centre Modes, Vertical Stacks, and Tabbed Columns.
 public struct PureStripLayoutEngine {
     public static let minStackedWindowHeight: CGFloat = 200.0
     public static let tabBarHeight: CGFloat = 28.0
+    public static let workspaceTabBarHeight: CGFloat = 34.0
     
     /// Calculates target viewport offset for focused column under the three Centre Modes.
     public static func targetViewportOffset(
@@ -1419,12 +1529,13 @@ public struct PureStripLayoutEngine {
         viewportOffset: CGFloat,
         visibleFrame: CGRect,
         innerGap: CGFloat,
-        outerMargins: EdgeMargins
+        outerMargins: EdgeMargins,
+        topInset: CGFloat = 0
     ) -> [WindowId: CGRect] {
         var result: [WindowId: CGRect] = [:]
         let usableWidth = visibleFrame.width - outerMargins.left - outerMargins.right
-        let usableHeight = visibleFrame.height - outerMargins.top - outerMargins.bottom
-        let baseOriginY = visibleFrame.minY + outerMargins.top
+        let usableHeight = visibleFrame.height - topInset - outerMargins.top - outerMargins.bottom
+        let baseOriginY = visibleFrame.minY + topInset + outerMargins.top
         
         var stripCursorX: CGFloat = 0
         for col in columns {

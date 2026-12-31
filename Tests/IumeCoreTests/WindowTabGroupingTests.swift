@@ -1033,4 +1033,360 @@ struct WindowTabGroupingTests {
         #expect(wm.workspaces[disp.id]!.columns[0].windowIds == [win1.id, win2.id, win3.id])
         #expect(wm.workspaces[disp.id]!.columns[0].activeWindowId == win2.id)
     }
+
+    // MARK: - 12. Multi-App Tab Grouping Regression & Unit Tests
+
+    @Test("WindowColumn customTabColors, setCustomColor, effectiveColorHex, and metadata cleanup")
+    func testWindowColumnCustomTabColorsAndCleanup() {
+        let w1 = WindowId(pid: 10, rawId: 1)
+        let w2 = WindowId(pid: 10, rawId: 2)
+        let w3 = WindowId(pid: 20, rawId: 3)
+        let w4 = WindowId(pid: 20, rawId: 4)
+
+        var col = WindowColumn(windowIds: [w1, w2, w3, w4], presentationMode: .tabbed)
+        #expect(col.customTabColors.isEmpty)
+        #expect(col.effectiveColorHex(for: w1) == nil)
+
+        col.setCustomColor(" #FF3B30 ", for: w1)
+        col.setCustomColor("#34C759", for: w2)
+        col.setCustomColor("#007AFF", for: w3)
+        col.setCustomColor("#AF52DE", for: w4)
+        #expect(col.effectiveColorHex(for: w1) == "#FF3B30")
+        #expect(col.effectiveColorHex(for: w2) == "#34C759")
+
+        // Whitespace-only or nil clears custom color
+        col.setCustomColor("   ", for: w2)
+        #expect(col.effectiveColorHex(for: w2) == nil)
+        #expect(col.customTabColors[w2] == nil)
+
+        col.setCustomTitle("Docs", for: w2)
+        col.setCustomTitle("Keep", for: w1)
+        col.setCustomTitle("LockedTab", for: w3)
+        col.setCustomTitle("DropTab", for: w4)
+        col.toggleLock(w2)
+        col.toggleLock(w3)
+
+        // removeWindow cleans up customTabTitles, customTabColors, and lockedWindowIds
+        let removedW2 = col.removeWindow(w2)
+        #expect(removedW2)
+        #expect(col.customTabTitles[w2] == nil)
+        #expect(col.customTabColors[w2] == nil)
+        #expect(!col.isLocked(w2))
+
+        // closeOtherWindows keeps w1 (except) and w3 (locked), removes w4 and cleans its metadata
+        let closed = col.closeOtherWindows(except: w1)
+        #expect(closed == [w4])
+        #expect(col.windowIds == [w1, w3])
+        #expect(col.customTabTitles[w4] == nil)
+        #expect(col.customTabColors[w4] == nil)
+        #expect(!col.isLocked(w4))
+        // Retained windows keep their metadata
+        #expect(col.customTabTitles[w1] == "Keep")
+        #expect(col.effectiveColorHex(for: w1) == "#FF3B30")
+        #expect(col.customTabTitles[w3] == "LockedTab")
+        #expect(col.effectiveColorHex(for: w3) == "#007AFF")
+        #expect(col.isLocked(w3))
+    }
+
+    @Test("LayoutPersistenceManager round-trips customTabColors and disambiguated duplicate-title signatures")
+    @MainActor
+    func testPersistenceDuplicateTitleDisambiguationAndColors() {
+        let persistence = LayoutPersistenceManager()
+        let w1 = WindowId(pid: 100, rawId: 1)
+        let w2 = WindowId(pid: 100, rawId: 2)
+
+        // Two windows with identical bundleIdentifier and title
+        let win1 = makeWindow(id: 1, pid: 100, bundleId: "com.apple.Terminal", appName: "Terminal", title: "zsh")
+        let win2 = makeWindow(id: 2, pid: 100, bundleId: "com.apple.Terminal", appName: "Terminal", title: "zsh")
+        let windowMap = [w1: win1, w2: win2]
+
+        var col = WindowColumn(windowIds: [w1, w2], presentationMode: .tabbed)
+        col.setCustomTitle("Backend Server", for: w1)
+        col.setCustomTitle("Frontend Vite", for: w2)
+        col.setCustomColor("#FF9500", for: w1)
+        col.setCustomColor("#5856D6", for: w2)
+
+        let captured = persistence.captureSpaceLayout(
+            columns: [col],
+            windows: windowMap,
+            focusedColumnIndex: 0,
+            viewportOffset: 0
+        )
+
+        #expect(captured.columns.count == 1)
+        let titlesBySig = captured.columns[0].customTabTitlesBySignature
+        let colorsBySig = captured.columns[0].customTabColorsBySignature
+        #expect(titlesBySig?["com.apple.Terminal:zsh#0"] == "Backend Server")
+        #expect(titlesBySig?["com.apple.Terminal:zsh#1"] == "Frontend Vite")
+        #expect(colorsBySig?["com.apple.Terminal:zsh#0"] == "#FF9500")
+        #expect(colorsBySig?["com.apple.Terminal:zsh#1"] == "#5856D6")
+
+        let restored = persistence.restoreSpaceLayout(
+            savedLayout: captured,
+            availableWindows: [win1, win2],
+            visibleWidth: 1920
+        )
+
+        #expect(restored.restoredColumns.count == 1)
+        let restoredCol = restored.restoredColumns[0]
+        #expect(restoredCol.effectiveTitle(for: w1, defaultTitle: "zsh") == "Backend Server")
+        #expect(restoredCol.effectiveTitle(for: w2, defaultTitle: "zsh") == "Frontend Vite")
+        #expect(restoredCol.effectiveColorHex(for: w1) == "#FF9500")
+        #expect(restoredCol.effectiveColorHex(for: w2) == "#5856D6")
+    }
+
+    @Test("LayoutEngine detachTab and ungroupAllTabs preserve customTabTitles, customTabColors, and lockedWindowIds")
+    func testLayoutEngineDetachAndUngroupPreserveMetadata() {
+        let le = LayoutEngine()
+        let w1 = WindowId(pid: 10, rawId: 1)
+        let w2 = WindowId(pid: 20, rawId: 2)
+        let w3 = WindowId(pid: 30, rawId: 3)
+
+        var col = WindowColumn(windowIds: [w1, w2, w3], width: 900, presentationMode: .tabbed)
+        col.setCustomTitle("Browser", for: w1)
+        col.setCustomTitle("Editor", for: w2)
+        col.setCustomTitle("Shell", for: w3)
+        col.setCustomColor("#FF3B30", for: w1)
+        col.setCustomColor("#34C759", for: w2)
+        col.setCustomColor("#007AFF", for: w3)
+        col.toggleLock(w1)
+        col.toggleLock(w2)
+        col.toggleLock(w3)
+
+        var columns = [col]
+        let detachedIndex = le.detachTab(windowId: w2, fromColumnIndex: 0, columns: &columns)
+        #expect(detachedIndex == 1)
+        #expect(columns.count == 2)
+        #expect(columns[0].windowIds == [w1, w3])
+        #expect(columns[1].windowIds == [w2])
+        #expect(columns[1].presentationMode == .stacked)
+        #expect(columns[1].customTabTitles[w2] == "Editor")
+        #expect(columns[1].customTabColors[w2] == "#34C759")
+        #expect(columns[1].isLocked(w2))
+
+        // Ungroup remaining [w1, w3] in column 0
+        let newIndices = le.ungroupAllTabs(at: 0, columns: &columns)
+        #expect(newIndices == [0, 1])
+        #expect(columns.count == 3)
+        #expect(columns[0].windowIds == [w1])
+        #expect(columns[0].presentationMode == .stacked)
+        #expect(columns[0].customTabTitles[w1] == "Browser")
+        #expect(columns[0].customTabColors[w1] == "#FF3B30")
+        #expect(columns[0].isLocked(w1))
+
+        #expect(columns[1].windowIds == [w3])
+        #expect(columns[1].presentationMode == .stacked)
+        #expect(columns[1].customTabTitles[w3] == "Shell")
+        #expect(columns[1].customTabColors[w3] == "#007AFF")
+        #expect(columns[1].isLocked(w3))
+    }
+
+    @Test("LayoutEngine createTabGroup creates a named, colored tabbed group preserving tab metadata")
+    func testLayoutEngineCreateTabGroup() {
+        let le = LayoutEngine()
+        let w1 = WindowId(pid: 10, rawId: 1)
+        let w2 = WindowId(pid: 20, rawId: 2)
+        let w3 = WindowId(pid: 30, rawId: 3)
+
+        var col1 = WindowColumn(windowIds: [w1], width: 720)
+        col1.setCustomTitle("Specs", for: w1)
+        col1.setCustomColor("#FF9500", for: w1)
+        col1.toggleLock(w1)
+
+        var col2 = WindowColumn(windowIds: [w2], width: 640)
+        col2.setCustomTitle("Code", for: w2)
+
+        let col3 = WindowColumn(windowIds: [w3], width: 600)
+
+        var columns = [col1, col2, col3]
+
+        let newColId = le.createTabGroup(
+            windowIds: [w1, w2, w1], // includes duplicate to verify deduplication
+            name: "  Design & Build  ",
+            colorHex: " #AF52DE ",
+            columns: &columns
+        )
+
+        #expect(newColId != nil)
+        #expect(columns.count == 2)
+
+        let groupCol = columns[0]
+        #expect(groupCol.id == newColId)
+        #expect(groupCol.presentationMode == .tabbed)
+        #expect(groupCol.windowIds == [w1, w2])
+        #expect(groupCol.width == 720)
+        #expect(groupCol.customGroupName == "Design & Build")
+        #expect(groupCol.customColorHex == "#AF52DE")
+        #expect(groupCol.customTabTitles[w1] == "Specs")
+        #expect(groupCol.customTabColors[w1] == "#FF9500")
+        #expect(groupCol.isLocked(w1))
+        #expect(groupCol.customTabTitles[w2] == "Code")
+        #expect(columns[1].windowIds == [w3])
+    }
+
+    @Test("LayoutEngine and PureStripLayoutEngine honor workspaceTabBarHeight topInset (34pt)")
+    func testTopInsetWorkspaceTabBarHeight() {
+        let le = LayoutEngine()
+        let visibleFrame = CGRect(x: 0, y: 25, width: 1920, height: 1055)
+        let topInset = PureStripLayoutEngine.workspaceTabBarHeight
+        #expect(topInset == 34.0)
+
+        let w1 = makeWindow(id: 1, pid: 10, bundleId: "com.apple.Terminal", title: "Term")
+        let w2 = makeWindow(id: 2, pid: 20, bundleId: "com.google.Chrome", title: "Chrome")
+        let col = WindowColumn(windowIds: [w1.id, w2.id], width: 900, presentationMode: .tabbed)
+        let windows = [w1.id: w1, w2.id: w2]
+
+        let baselineLayout = le.computeLayout(
+            columns: [col],
+            windows: windows,
+            focusedColumnIndex: 0,
+            visibleFrame: visibleFrame,
+            viewportOffset: 0,
+            layoutMode: .scrollStrip,
+            edgeMargins: .zero,
+            gap: 0,
+            topInset: 0
+        )
+        let insetLayout = le.computeLayout(
+            columns: [col],
+            windows: windows,
+            focusedColumnIndex: 0,
+            visibleFrame: visibleFrame,
+            viewportOffset: 0,
+            layoutMode: .scrollStrip,
+            edgeMargins: .zero,
+            gap: 0,
+            topInset: topInset
+        )
+
+        let baseFrame = baselineLayout.targetFrames[w1.id]!
+        let insetFrame = insetLayout.targetFrames[w1.id]!
+        #expect(insetFrame.origin.y == baseFrame.origin.y + topInset)
+        #expect(insetFrame.height == baseFrame.height - topInset)
+
+        let screenFrames = le.columnScreenFrames(
+            columns: [col],
+            viewportOffset: 0,
+            visibleFrame: visibleFrame,
+            gap: 0,
+            margins: .zero,
+            topInset: topInset
+        )
+        let colFrame = screenFrames[col.id]!.frame
+        #expect(colFrame.origin.y == visibleFrame.minY + topInset)
+        #expect(colFrame.height == visibleFrame.height - topInset)
+
+        let pureBase = PureStripLayoutEngine.computeWindowFrames(
+            columns: [col],
+            viewportOffset: 0,
+            visibleFrame: visibleFrame,
+            innerGap: 0,
+            outerMargins: .zero,
+            topInset: 0
+        )
+        let pureInset = PureStripLayoutEngine.computeWindowFrames(
+            columns: [col],
+            viewportOffset: 0,
+            visibleFrame: visibleFrame,
+            innerGap: 0,
+            outerMargins: .zero,
+            topInset: topInset
+        )
+        #expect(pureInset[w1.id]!.origin.y == pureBase[w1.id]!.origin.y + topInset)
+        #expect(pureInset[w1.id]!.height == pureBase[w1.id]!.height - topInset)
+    }
+
+    @Test("InteractionManager shouldTriggerDragToGroup enforces overlap threshold, cursor containment, and cross-app policy")
+    @MainActor
+    func testInteractionManagerShouldTriggerDragToGroup() {
+        let im = InteractionManager.shared
+        let target = CGRect(x: 500, y: 100, width: 400, height: 400) // area = 160,000
+
+        // 1. Cross-app disabled blocks even with 100% overlap and cursor inside
+        let fullOverlap = CGRect(x: 500, y: 100, width: 400, height: 400)
+        #expect(!im.shouldTriggerDragToGroup(
+            draggedFrame: fullOverlap,
+            targetFrame: target,
+            cursorPoint: CGPoint(x: 700, y: 300),
+            isCrossAppAllowed: false
+        ))
+
+        // 2. Slight graze (< 35% overlap) without cursor inside does NOT trigger
+        // Overlap: 100 x 400 = 40,000 / 160,000 = 25% < 35%
+        let slightGraze = CGRect(x: 200, y: 100, width: 400, height: 400)
+        #expect(!im.shouldTriggerDragToGroup(
+            draggedFrame: slightGraze,
+            targetFrame: target,
+            cursorPoint: CGPoint(x: 250, y: 300),
+            isCrossAppAllowed: true
+        ))
+
+        // 3. Deliberate overlap (>= 35% overlap) triggers even when cursorPoint is nil
+        // Overlap: 200 x 400 = 80,000 / 160,000 = 50% >= 35%
+        let deliberateOverlap = CGRect(x: 300, y: 100, width: 400, height: 400)
+        #expect(im.shouldTriggerDragToGroup(
+            draggedFrame: deliberateOverlap,
+            targetFrame: target,
+            cursorPoint: nil,
+            isCrossAppAllowed: true
+        ))
+
+        // 4. Cursor inside targetFrame triggers even with minimal frame overlap
+        #expect(im.shouldTriggerDragToGroup(
+            draggedFrame: slightGraze,
+            targetFrame: target,
+            cursorPoint: CGPoint(x: 550, y: 200),
+            isCrossAppAllowed: true
+        ))
+    }
+
+    @Test("ShortcutCatalog defaults have unique primary keyCombos across all actions")
+    func testShortcutCatalogDefaultsUniquePrimaryChords() {
+        let bindings = ShortcutCatalog.defaults()
+        #expect(!bindings.isEmpty)
+
+        var seenPrimaryChords: [ShortcutChord: ShortcutAction] = [:]
+        for binding in bindings {
+            guard let primary = binding.chords.first else { continue }
+            if let existing = seenPrimaryChords[primary] {
+                Issue.record("Duplicate primary chord \(primary.displayString) shared by \(existing) and \(binding.action)")
+            }
+            seenPrimaryChords[primary] = binding.action
+        }
+        #expect(seenPrimaryChords.count > 0)
+    }
+
+    @Test("SettingsStore workspaceTabBarEnabled and tabMiddleClickToClose defaults and persistence")
+    @MainActor
+    func testSettingsStoreTabBarAndMiddleClickDefaultsAndPersistence() {
+        let suiteName = "com.iume.tests.tabgrouping.\(UUID().uuidString)"
+        let testDefaults = UserDefaults(suiteName: suiteName)!
+        let tempUrl = FileManager.default.temporaryDirectory
+            .appendingPathComponent("iume-settings-test-\(UUID().uuidString).json")
+        defer {
+            testDefaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempUrl)
+            try? FileManager.default.removeItem(at: tempUrl.deletingPathExtension().appendingPathExtension("backup.json"))
+            try? FileManager.default.removeItem(at: tempUrl.deletingPathExtension().appendingPathExtension("baseline.json"))
+        }
+
+        let memoryManager = SettingsMemoryManager(customStorageUrl: tempUrl)
+        let store = SettingsStore(defaults: testDefaults, memoryManager: memoryManager)
+        store.resetToFactoryDefaults()
+
+        // Factory defaults: global workspace tab bar is off by default; middle-click close is on
+        #expect(store.workspaceTabBarEnabled == false)
+        #expect(store.tabMiddleClickToClose == true)
+
+        // Mutate and verify persistence to UserDefaults
+        store.workspaceTabBarEnabled = true
+        store.tabMiddleClickToClose = false
+        #expect(testDefaults.object(forKey: "iume.workspaceTabBarEnabled.v2") as? Bool == true)
+        #expect(testDefaults.object(forKey: "iume.tabMiddleClickToClose") as? Bool == false)
+
+        // Reload in a fresh SettingsStore instance backed by the same UserDefaults
+        let reloaded = SettingsStore(defaults: testDefaults, memoryManager: memoryManager)
+        #expect(reloaded.workspaceTabBarEnabled == true)
+        #expect(reloaded.tabMiddleClickToClose == false)
+    }
 }

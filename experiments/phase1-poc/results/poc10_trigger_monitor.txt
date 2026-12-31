@@ -1,0 +1,8 @@
+== POC 10 trigger & hover monitoring ==
+CGPreflightListenEventAccess=true CGPreflightPostEventAccess=true AXIsProcessTrusted=true
+double-tap option detector: press1=false second=true slowSecond=false (expected false,true,false)
+NSEvent.addGlobalMonitorForEvents returned: an active monitor
+CGEvent.tapCreate(listenOnly, flagsChanged|mouseMoved): created
+events observed during 2 s run: monitor=0
+NSEvent.mouseLocation (no permission): (1469.0, 288.0)
+NSScreen.screens: ["1470.0x956.0@2.0"]

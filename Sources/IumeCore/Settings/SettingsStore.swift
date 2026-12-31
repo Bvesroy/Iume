@@ -30,7 +30,7 @@ public final class SettingsStore: ObservableObject {
         static let tabBarCompactMode = "iume.tabBarCompactMode"
         static let tabDetachThreshold = "iume.tabDetachThreshold"
         static let smartGroupingPolicy = "iume.smartGroupingPolicy"
-        static let allowCrossAppGrouping = "iume.allowCrossAppGrouping"
+        static let allowCrossAppGrouping = "iume.allowCrossAppGrouping.v2"
         static let wrapAroundFocus = "iume.wrapAroundFocus"
         static let cycleTabsBeforeColumns = "iume.cycleTabsBeforeColumns"
         static let fullWidthToggleRestoresRatio = "iume.fullWidthToggleRestoresRatio"
@@ -39,6 +39,8 @@ public final class SettingsStore: ObservableObject {
         static let tabOpenCloseEffect = "iume.tabOpenCloseEffect"
         static let tabMotionSpeed = "iume.tabMotionSpeed"
         static let tabHapticsEnabled = "iume.tabHapticsEnabled"
+        static let workspaceTabBarEnabled = "iume.workspaceTabBarEnabled.v2"
+        static let tabMiddleClickToClose = "iume.tabMiddleClickToClose"
         static let freezeOnRelease = "iume.freezeOnRelease"
         static let freeformScroll = "iume.freeformScroll"
         static let isEnabled = "iume.isEnabled"
@@ -81,6 +83,7 @@ public final class SettingsStore: ObservableObject {
         static let smoothScrollingEnabled = "iume.smoothScrollingEnabled"
         static let enableTransitions = "iume.enableTransitions"
         static let appsEdgeTogether = "iume.appsEdgeTogether"
+        static let savedPreviousGap = "iume.savedPreviousGap"
         static let edgeSnapping = "iume.edgeSnapping"
         static let disabledDisplayIds = "iume.disabledDisplayIds"
         static let smartWindowMargins = "iume.smartWindowMargins"
@@ -135,11 +138,16 @@ public final class SettingsStore: ObservableObject {
         }
     }
     
-    public var savedPreviousGap: Double = 12.0
+    public var savedPreviousGap: Double = 12.0 {
+        didSet {
+            defaults.set(savedPreviousGap, forKey: Keys.savedPreviousGap)
+        }
+    }
     
-    @Published public var appsEdgeTogether: Bool = true {
+    @Published public var appsEdgeTogether: Bool = false {
         didSet {
             defaults.set(appsEdgeTogether, forKey: Keys.appsEdgeTogether)
+        defaults.set(savedPreviousGap, forKey: Keys.savedPreviousGap)
             if appsEdgeTogether {
                 if windowGap > 0 { savedPreviousGap = windowGap }
                 if windowGap != 0.0 { windowGap = 0.0 }
@@ -524,6 +532,12 @@ public final class SettingsStore: ObservableObject {
     @Published public var tabHapticsEnabled: Bool {
         didSet { defaults.set(tabHapticsEnabled, forKey: Keys.tabHapticsEnabled); notifyChange() }
     }
+    @Published public var workspaceTabBarEnabled: Bool {
+        didSet { defaults.set(workspaceTabBarEnabled, forKey: Keys.workspaceTabBarEnabled); notifyChange() }
+    }
+    @Published public var tabMiddleClickToClose: Bool {
+        didSet { defaults.set(tabMiddleClickToClose, forKey: Keys.tabMiddleClickToClose); notifyChange() }
+    }
     @Published public var wrapAroundFocus: Bool {
         didSet { defaults.set(wrapAroundFocus, forKey: Keys.wrapAroundFocus); notifyChange() }
     }
@@ -605,7 +619,9 @@ public final class SettingsStore: ObservableObject {
             self.dragToReorder = memorySnapshot.dragToReorder
             self.presetWidthRatios = memorySnapshot.presetWidthRatios
             self.useLegacyOptionShortcuts = memorySnapshot.useLegacyOptionShortcuts
-            self.shortcutBindings = memorySnapshot.shortcutBindings.isEmpty ? ShortcutCatalog.defaults() : memorySnapshot.shortcutBindings
+            self.shortcutBindings = memorySnapshot.shortcutBindings.isEmpty
+                ? ShortcutCatalog.defaults()
+                : ShortcutCatalog.normalized(memorySnapshot.shortcutBindings)
             self.edgeMargins = memorySnapshot.edgeMargins
             self.appRules = memorySnapshot.appRules
             self.excludedBundleIdentifiers = memorySnapshot.excludedBundleIdentifiers
@@ -629,6 +645,9 @@ public final class SettingsStore: ObservableObject {
             self.tabOpenCloseEffect = memorySnapshot.tabOpenCloseEffect
             self.tabMotionSpeed = memorySnapshot.tabMotionSpeed
             self.tabHapticsEnabled = memorySnapshot.tabHapticsEnabled
+            let suiteDefaults = UserDefaults(suiteName: SettingsStore.defaultsDomain) ?? defaults
+            self.workspaceTabBarEnabled = (defaults.object(forKey: Keys.workspaceTabBarEnabled) ?? suiteDefaults.object(forKey: Keys.workspaceTabBarEnabled)) as? Bool ?? false
+            self.tabMiddleClickToClose = (defaults.object(forKey: Keys.tabMiddleClickToClose) ?? suiteDefaults.object(forKey: Keys.tabMiddleClickToClose)) as? Bool ?? true
             self.wrapAroundFocus = memorySnapshot.wrapAroundFocus
             self.cycleTabsBeforeColumns = memorySnapshot.cycleTabsBeforeColumns
             self.fullWidthToggleRestoresRatio = memorySnapshot.fullWidthToggleRestoresRatio
@@ -650,13 +669,15 @@ public final class SettingsStore: ObservableObject {
             let savedPolicy = (defaults.string(forKey: Keys.insertionPolicy) ?? suiteDefaults.string(forKey: Keys.insertionPolicy)) ?? InsertionPolicy.afterFocused.rawValue
             self.insertionPolicy = InsertionPolicy(rawValue: savedPolicy) ?? .afterFocused
             
-            let loadedTogether = (defaults.object(forKey: Keys.appsEdgeTogether) ?? suiteDefaults.object(forKey: Keys.appsEdgeTogether)) as? Bool ?? true
+            let loadedTogether = (defaults.object(forKey: Keys.appsEdgeTogether) ?? suiteDefaults.object(forKey: Keys.appsEdgeTogether)) as? Bool ?? false
             let loadedSnapping = (defaults.object(forKey: Keys.edgeSnapping) ?? suiteDefaults.object(forKey: Keys.edgeSnapping)) as? Bool ?? true
             let loadedGap = (defaults.object(forKey: Keys.windowGap) ?? suiteDefaults.object(forKey: Keys.windowGap)) as? Double ?? (loadedTogether ? 0.0 : 12.0)
+            let loadedSavedGap = (defaults.object(forKey: Keys.savedPreviousGap) ?? suiteDefaults.object(forKey: Keys.savedPreviousGap)) as? Double
+            let resolvedSavedGap = loadedSavedGap ?? loadedGap
             self.appsEdgeTogether = loadedTogether
             self.edgeSnapping = loadedSnapping
             self.windowGap = loadedTogether ? 0.0 : loadedGap
-            self.savedPreviousGap = loadedGap > 0 ? loadedGap : 12.0
+            self.savedPreviousGap = resolvedSavedGap > 0 ? resolvedSavedGap : 12.0
             self.defaultColumnWidthRatio = (defaults.object(forKey: Keys.defaultColumnWidthRatio) ?? suiteDefaults.object(forKey: Keys.defaultColumnWidthRatio)) as? Double ?? 0.50
             self.snapToColumn = (defaults.object(forKey: Keys.snapToColumn) ?? suiteDefaults.object(forKey: Keys.snapToColumn)) as? Bool ?? false
             self.animationDuration = (defaults.object(forKey: Keys.animationDuration) ?? suiteDefaults.object(forKey: Keys.animationDuration)) as? Double ?? 0.22
@@ -738,11 +759,11 @@ public final class SettingsStore: ObservableObject {
             self.magneticSnapTransition = MagneticSnapTransitionStyle(rawValue: savedMagTrans) ?? .liquidSpring
             let savedInsAnim = (defaults.string(forKey: Keys.windowInsertionAnimation) ?? suiteDefaults.string(forKey: Keys.windowInsertionAnimation)) ?? WindowInsertionAnimationStyle.partingWave.rawValue
             self.windowInsertionAnimation = WindowInsertionAnimationStyle(rawValue: savedInsAnim) ?? .partingWave
-            self.autoTabSameAppWindows = (defaults.object(forKey: Keys.autoTabSameAppWindows) ?? suiteDefaults.object(forKey: Keys.autoTabSameAppWindows)) as? Bool ?? false
+            self.autoTabSameAppWindows = (defaults.object(forKey: Keys.autoTabSameAppWindows) ?? suiteDefaults.object(forKey: Keys.autoTabSameAppWindows)) as? Bool ?? true
             self.tabBarCompactMode = (defaults.object(forKey: Keys.tabBarCompactMode) ?? suiteDefaults.object(forKey: Keys.tabBarCompactMode)) as? Bool ?? false
-            self.tabDetachThreshold = (defaults.object(forKey: Keys.tabDetachThreshold) ?? suiteDefaults.object(forKey: Keys.tabDetachThreshold)) as? Double ?? 120.0
-            let savedSmartGrouping = (defaults.string(forKey: Keys.smartGroupingPolicy) ?? suiteDefaults.string(forKey: Keys.smartGroupingPolicy)) ?? SmartGroupingPolicy.manualOnly.rawValue
-            self.smartGroupingPolicy = SmartGroupingPolicy(rawValue: savedSmartGrouping) ?? .manualOnly
+            self.tabDetachThreshold = (defaults.object(forKey: Keys.tabDetachThreshold) ?? suiteDefaults.object(forKey: Keys.tabDetachThreshold)) as? Double ?? 24.0
+            let savedSmartGrouping = (defaults.string(forKey: Keys.smartGroupingPolicy) ?? suiteDefaults.string(forKey: Keys.smartGroupingPolicy)) ?? SmartGroupingPolicy.sameApp.rawValue
+            self.smartGroupingPolicy = SmartGroupingPolicy(rawValue: savedSmartGrouping) ?? .sameApp
             self.allowCrossAppGrouping = (defaults.object(forKey: Keys.allowCrossAppGrouping) ?? suiteDefaults.object(forKey: Keys.allowCrossAppGrouping)) as? Bool ?? true
             self.tabAnimationsEnabled = (defaults.object(forKey: Keys.tabAnimationsEnabled) ?? suiteDefaults.object(forKey: Keys.tabAnimationsEnabled)) as? Bool ?? true
             let savedSwitchEffect = (defaults.string(forKey: Keys.tabSwitchEffect) ?? suiteDefaults.string(forKey: Keys.tabSwitchEffect)) ?? TabSwitchEffect.slide.rawValue
@@ -751,6 +772,8 @@ public final class SettingsStore: ObservableObject {
             self.tabOpenCloseEffect = TabOpenCloseEffect(rawValue: savedOpenCloseEffect) ?? .scaleFade
             self.tabMotionSpeed = (defaults.object(forKey: Keys.tabMotionSpeed) ?? suiteDefaults.object(forKey: Keys.tabMotionSpeed)) as? Double ?? 1.0
             self.tabHapticsEnabled = (defaults.object(forKey: Keys.tabHapticsEnabled) ?? suiteDefaults.object(forKey: Keys.tabHapticsEnabled)) as? Bool ?? true
+            self.workspaceTabBarEnabled = (defaults.object(forKey: Keys.workspaceTabBarEnabled) ?? suiteDefaults.object(forKey: Keys.workspaceTabBarEnabled)) as? Bool ?? false
+            self.tabMiddleClickToClose = (defaults.object(forKey: Keys.tabMiddleClickToClose) ?? suiteDefaults.object(forKey: Keys.tabMiddleClickToClose)) as? Bool ?? true
             self.wrapAroundFocus = (defaults.object(forKey: Keys.wrapAroundFocus) ?? suiteDefaults.object(forKey: Keys.wrapAroundFocus)) as? Bool ?? false
             self.cycleTabsBeforeColumns = (defaults.object(forKey: Keys.cycleTabsBeforeColumns) ?? suiteDefaults.object(forKey: Keys.cycleTabsBeforeColumns)) as? Bool ?? true
             self.fullWidthToggleRestoresRatio = (defaults.object(forKey: Keys.fullWidthToggleRestoresRatio) ?? suiteDefaults.object(forKey: Keys.fullWidthToggleRestoresRatio)) as? Bool ?? true
@@ -891,7 +914,9 @@ public final class SettingsStore: ObservableObject {
         self.dragToReorder = snapshot.dragToReorder
         self.presetWidthRatios = snapshot.presetWidthRatios
         self.useLegacyOptionShortcuts = snapshot.useLegacyOptionShortcuts
-        self.shortcutBindings = snapshot.shortcutBindings
+        self.shortcutBindings = snapshot.shortcutBindings.isEmpty
+            ? ShortcutCatalog.defaults()
+            : ShortcutCatalog.normalized(snapshot.shortcutBindings)
         self.edgeMargins = snapshot.edgeMargins
         self.appRules = snapshot.appRules
         self.excludedBundleIdentifiers = snapshot.excludedBundleIdentifiers
@@ -983,7 +1008,10 @@ public final class SettingsStore: ObservableObject {
     }
     
     public func resetToFactoryDefaults() {
-        let factory = SettingsSnapshot()
+        var factory = SettingsSnapshot()
+        factory.shortcutBindings = ShortcutCatalog.defaults()
+        workspaceTabBarEnabled = false
+        tabMiddleClickToClose = true
         applySnapshot(factory)
     }
     
@@ -1014,6 +1042,7 @@ public final class SettingsStore: ObservableObject {
         defaults.set(layoutMode.rawValue, forKey: Keys.layoutMode)
         defaults.set(insertionPolicy.rawValue, forKey: Keys.insertionPolicy)
         defaults.set(appsEdgeTogether, forKey: Keys.appsEdgeTogether)
+        defaults.set(savedPreviousGap, forKey: Keys.savedPreviousGap)
         defaults.set(edgeSnapping, forKey: Keys.edgeSnapping)
         defaults.set(windowGap, forKey: Keys.windowGap)
         defaults.set(defaultColumnWidthRatio, forKey: Keys.defaultColumnWidthRatio)
@@ -1069,6 +1098,8 @@ public final class SettingsStore: ObservableObject {
         defaults.set(tabOpenCloseEffect.rawValue, forKey: Keys.tabOpenCloseEffect)
         defaults.set(tabMotionSpeed, forKey: Keys.tabMotionSpeed)
         defaults.set(tabHapticsEnabled, forKey: Keys.tabHapticsEnabled)
+        defaults.set(workspaceTabBarEnabled, forKey: Keys.workspaceTabBarEnabled)
+        defaults.set(tabMiddleClickToClose, forKey: Keys.tabMiddleClickToClose)
         defaults.set(wrapAroundFocus, forKey: Keys.wrapAroundFocus)
         defaults.set(cycleTabsBeforeColumns, forKey: Keys.cycleTabsBeforeColumns)
         defaults.set(fullWidthToggleRestoresRatio, forKey: Keys.fullWidthToggleRestoresRatio)

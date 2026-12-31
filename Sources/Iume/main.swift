@@ -84,13 +84,13 @@ signal(SIGINT, SIG_IGN)
 signal(SIGTERM, SIG_IGN)
 let sigintSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
 sigintSource.setEventHandler {
-    WorkspaceManager.shared.stop()
+    WorkspaceManager.shared.stop(preserveEnabledState: true)
     exit(0)
 }
 sigintSource.resume()
 let sigtermSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
 sigtermSource.setEventHandler {
-    WorkspaceManager.shared.stop()
+    WorkspaceManager.shared.stop(preserveEnabledState: true)
     exit(0)
 }
 sigtermSource.resume()

@@ -1,0 +1,18 @@
+== POC 04 OCR extraction & search ==
+test image rendered: /var/folders/_5/qk9tkd653n9dnvt9mbvf3r500000gn/T/iume-poc04-2B25534D-453D-43D7-8C2B-669F2677CA0E/invoice.png
+Vision .accurate: 6 lines in 143.5 ms
+   [1.00] INVOICE 2026-0042
+   [1.00] MorphGlass Phase One Research
+   [1.00] Client: Juniper Studio, Vancouver
+   [1.00] Amount due: 1,240.00 CAD
+   [1.00] Due date: 2027-01-15
+   [1.00] Notes: rotate the photo, remove the background, then copy the
+Vision .fast: 6 lines in 23.1 ms
+Vision supported recognition languages (.accurate): 33 -> en-US, fr-FR, it-IT, de-DE, es-ES, pt-BR, zh-Hans, zh-Hant, yue-Hans, yue-Hant, ko-KR, ja-JP…
+expected tokens found by Vision: 6/6 missing=[]
+Tesseract CLI: exit=0 in 195.0 ms, tokens 6/6, chars=193
+FTS5 query 'invoice' -> invoice.pdf (0.06 ms)
+FTS5 query 'Juniper' -> receipt-juniper.txt,invoice.pdf (0.02 ms)
+FTS5 query 'background' -> notes.md,invoice.pdf (0.02 ms)
+FTS5 query '2026-0042' ->  (0.01 ms)
+FTS5 index persisted at /var/folders/_5/qk9tkd653n9dnvt9mbvf3r500000gn/T/iume-poc04-2B25534D-453D-43D7-8C2B-669F2677CA0E/index.sqlite (24576 bytes)

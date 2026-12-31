@@ -80,7 +80,8 @@ public final class BoxPreviewHUDController: ObservableObject {
         panel.hasShadow = true
         panel.level = .floating
         panel.ignoresMouseEvents = true
-        panel.collectionBehavior = [.canJoinAllSpaces, .transient, .ignoresCycle]
+        panel.hidesOnDeactivate = false
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
         panel.contentView = hostingView
         
         self.window = panel

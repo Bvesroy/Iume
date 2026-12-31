@@ -148,6 +148,7 @@ public struct MinimapHorizonEllipseView: View {
         .frame(width: Self.panelWidth, height: Self.panelHeight)
         .opacity(controller.interaction == .idle ? 0.92 : 1.0)
         .animation(.easeOut(duration: 0.20), value: controller.interaction)
+        .animation(.interactiveSpring(response: 0.22, dampingFraction: 0.86), value: st.viewportOffset)
     }
 
     // MARK: - Glass
@@ -585,6 +586,21 @@ public struct MinimapHorizonEllipseView: View {
                 )
         )
         .shadow(color: .black.opacity(0.35), radius: 10, x: 0, y: 4)
+        .overlay(alignment: .top) {
+            if let displayIndex, st.columns.indices.contains(displayIndex), dragState == nil {
+                HUDColumnActionBar(
+                    index: displayIndex,
+                    totalCount: st.columns.count,
+                    title: st.columns[displayIndex].appName,
+                    onFocus: { controller.selectColumn(displayIndex) },
+                    onShiftLeft: { controller.shiftColumnLeft(at: displayIndex) },
+                    onShiftRight: { controller.shiftColumnRight(at: displayIndex) },
+                    onMinimize: { controller.minimizeColumn(at: displayIndex) },
+                    onClose: { controller.closeColumn(at: displayIndex) }
+                )
+                .offset(y: -30)
+            }
+        }
         .position(x: Self.panelWidth / 2.0, y: Self.panelHeight - 26)
         .animation(.spring(response: 0.26, dampingFraction: 0.86), value: displayIndex)
     }

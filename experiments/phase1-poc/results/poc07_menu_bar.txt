@@ -1,0 +1,20 @@
+== POC 07 menu bar API restrictions ==
+macOS Version 27.0.1 (Build 26A434)
+BEFORE adding our status item: 3 status/menu windows
+   layer=26 owner=Vorssaint pid=1033 x=0 w=2 
+   layer=24 owner=Window Server pid=415 x=0 w=1470 (menu bar)
+   layer=26 owner=Vorssaint pid=1033 x=645 w=179 
+NSStatusBar.system.thickness=22.0
+own status item button window frame: (855.0, 923.0, 55.0, 33.0) visible=true autosaveName='Item-0'
+WITH our status item (normal length -1.0): 3 status/menu windows
+   layer=26 owner=Vorssaint pid=1033 x=0 w=2 
+   layer=24 owner=Window Server pid=415 x=0 w=1470 (menu bar)
+   layer=26 owner=Vorssaint pid=1033 x=645 w=179 
+other apps' status item x positions: before=["Vorssaint@0", "Vorssaint@645"] after=["Vorssaint@0", "Vorssaint@645"]
+AFTER inflating our status item to length=3000: 3 status/menu windows
+   layer=26 owner=Vorssaint pid=1033 x=0 w=2 
+   layer=24 owner=Window Server pid=415 x=0 w=1470 (menu bar)
+   layer=26 owner=Vorssaint pid=1033 x=645 w=179 
+status windows shifted by inflation: []
+on-screen status windows after inflation: 2 (was 2)
+removed our status item (isVisible API only controls our own item; NSStatusItem docs: 'visible in the status bar even if it is obscured by the application menu')

@@ -1,0 +1,16 @@
+# POC run summary — 2026-12-31T16:59:25Z
+host: macOS 27.0.1 (arm64), swift swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+compiled against deployment target: arm64-apple-macos14.0
+
+PASS  poc01
+PASS  poc02
+PASS  poc03
+PASS  poc04
+PASS  poc05
+PASS  poc06
+PASS  poc07
+PASS  poc08
+PASS  poc08b
+PASS  poc09
+PASS  poc10
+passed=11 failed=0

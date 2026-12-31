@@ -1,0 +1,35 @@
+PictureBook2015_3DD363EC-7133-4BB3-A30B-4044D53F5144: no observation (98 ms)
+PictureBook2015_44CA32E7-E558-40F0-A7F1-285875D22A1B: instances=2 (18 ms)
+   masked output: poc08_masked_PictureBook2015_44CA32E7-E558-40F0-A7F1-285875D22A1B.png
+PictureBook2015_5C9A8CF5-E28C-4F5D-B5D1-32F4EAB34CF7: instances=1 (21 ms)
+   masked output: poc08_masked_PictureBook2015_5C9A8CF5-E28C-4F5D-B5D1-32F4EAB34CF7.png
+PictureBook2015_5EDDE0A8-3594-4DF4-A3A5-995390DB43F5: no observation (18 ms)
+PictureBook2015_7510167D-1D88-4037-875A-473A8E2BEE98: instances=2 (16 ms)
+   masked output: poc08_masked_PictureBook2015_7510167D-1D88-4037-875A-473A8E2BEE98.png
+PictureBook2015_B60FE35E-EC2F-4A96-9305-3C930F5AEDB8: no observation (12 ms)
+PictureBook2015_CEA5FBB0-9774-4AA7-AF69-046F584F0071: instances=1 (13 ms)
+   masked output: poc08_masked_PictureBook2015_CEA5FBB0-9774-4AA7-AF69-046F584F0071.png
+PictureBook2015_E4D82FE2-96BC-4A06-8F14-0128A536BC94: instances=1 (18 ms)
+   masked output: poc08_masked_PictureBook2015_E4D82FE2-96BC-4A06-8F14-0128A536BC94.png
+PictureBook2015_FA9709D3-F6E3-4DC5-BE63-E8DC4BF46282: instances=2 (11 ms)
+   masked output: poc08_masked_PictureBook2015_FA9709D3-F6E3-4DC5-BE63-E8DC4BF46282.png
+PictureBook2015Square_25C0C2DD-8BEC-495C-893C-978A518B9EFF: instances=2 (17 ms)
+   masked output: poc08_masked_PictureBook2015Square_25C0C2DD-8BEC-495C-893C-978A518B9EFF.png
+PictureBook2015Square_549582F8-801C-40D2-90DA-5798A220310A: instances=1 (21 ms)
+   masked output: poc08_masked_PictureBook2015Square_549582F8-801C-40D2-90DA-5798A220310A.png
+PictureBook2015Square_74B0BC4F-94A0-4BE8-B867-21A50BD67253: instances=1 (11 ms)
+   masked output: poc08_masked_PictureBook2015Square_74B0BC4F-94A0-4BE8-B867-21A50BD67253.png
+PictureBook2015Square_8C052307-D117-4282-90F3-92840BA3AAAB: instances=1 (11 ms)
+   masked output: poc08_masked_PictureBook2015Square_8C052307-D117-4282-90F3-92840BA3AAAB.png
+PictureBook2015Square_97E3F074-FDCE-440C-B7E8-206A56E9FB64: instances=1 (11 ms)
+   masked output: poc08_masked_PictureBook2015Square_97E3F074-FDCE-440C-B7E8-206A56E9FB64.png
+PictureBook2015Square_CD2D6865-C7C3-4458-AE6A-6B23779E363E: instances=1 (11 ms)
+   masked output: poc08_masked_PictureBook2015Square_CD2D6865-C7C3-4458-AE6A-6B23779E363E.png
+PictureBook2015Square_D955DCC9-116D-41C9-BD2E-24721669C574: instances=1 (16 ms)
+   masked output: poc08_masked_PictureBook2015Square_D955DCC9-116D-41C9-BD2E-24721669C574.png
+PictureBook2015Square_F17478AF-2C97-4941-A93F-AD4950B8C13D: instances=1 (11 ms)
+   masked output: poc08_masked_PictureBook2015Square_F17478AF-2C97-4941-A93F-AD4950B8C13D.png
+PictureBook2015Square_F485C729-A014-4B24-BBCD-95AF98A3FB20: instances=1 (12 ms)
+   masked output: poc08_masked_PictureBook2015Square_F485C729-A014-4B24-BBCD-95AF98A3FB20.png
+synthetic-apple: instances=1 (21 ms)
+   masked output: poc08_masked_synthetic-apple.png

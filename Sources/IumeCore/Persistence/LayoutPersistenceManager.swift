@@ -127,13 +127,23 @@ public final class LayoutPersistenceManager {
             if !signatures.isEmpty {
                 var lockedIndices: [Int] = []
                 var customTitlesBySig: [String: String] = [:]
+                var customColorsBySig: [String: String] = [:]
+                var seenSigCounts: [String: Int] = [:]
                 for (idx, winId) in col.windowIds.enumerated() {
                     if col.isLocked(winId) {
                         lockedIndices.append(idx)
                     }
-                    if let customTitle = col.customTabTitles[winId], let win = windows[winId] {
-                        let sigKey = "\(win.bundleIdentifier):\(win.title)"
-                        customTitlesBySig[sigKey] = customTitle
+                    if let win = windows[winId] {
+                        let baseKey = "\(win.bundleIdentifier):\(win.title)"
+                        let occurrence = seenSigCounts[baseKey, default: 0]
+                        seenSigCounts[baseKey] = occurrence + 1
+                        let sigKey = "\(baseKey)#\(occurrence)"
+                        if let customTitle = col.customTabTitles[winId] {
+                            customTitlesBySig[sigKey] = customTitle
+                        }
+                        if let customColor = col.customTabColors[winId] {
+                            customColorsBySig[sigKey] = customColor
+                        }
                     }
                 }
                 savedColumns.append(SavedColumn(
@@ -146,7 +156,8 @@ public final class LayoutPersistenceManager {
                     customColorHex: col.customColorHex,
                     isCollapsed: col.isCollapsed,
                     lockedWindowIndices: lockedIndices.isEmpty ? nil : lockedIndices,
-                    customTabTitlesBySignature: customTitlesBySig.isEmpty ? nil : customTitlesBySig
+                    customTabTitlesBySignature: customTitlesBySig.isEmpty ? nil : customTitlesBySig,
+                    customTabColorsBySignature: customColorsBySig.isEmpty ? nil : customColorsBySig
                 ))
             }
         }
@@ -199,13 +210,23 @@ public final class LayoutPersistenceManager {
                     }
                 }
                 var customTabTitles: [WindowId: String] = [:]
-                if let titlesMap = savedCol.customTabTitlesBySignature {
+                var customTabColors: [WindowId: String] = [:]
+                let titlesMap = savedCol.customTabTitlesBySignature
+                let colorsMap = savedCol.customTabColorsBySignature
+                if titlesMap != nil || colorsMap != nil {
+                    var seenSigCounts: [String: Int] = [:]
                     for (idx, wId) in colWindowIds.enumerated() {
                         if idx < savedCol.windowSignatures.count {
                             let sig = savedCol.windowSignatures[idx]
-                            let key = "\(sig.bundleIdentifier):\(sig.title ?? "")"
-                            if let custom = titlesMap[key] {
+                            let baseKey = "\(sig.bundleIdentifier):\(sig.title ?? "")"
+                            let occurrence = seenSigCounts[baseKey, default: 0]
+                            seenSigCounts[baseKey] = occurrence + 1
+                            let disambiguatedKey = "\(baseKey)#\(occurrence)"
+                            if let custom = titlesMap?[disambiguatedKey] ?? (occurrence == 0 ? titlesMap?[baseKey] : nil) {
                                 customTabTitles[wId] = custom
+                            }
+                            if let color = colorsMap?[disambiguatedKey] ?? (occurrence == 0 ? colorsMap?[baseKey] : nil) {
+                                customTabColors[wId] = color
                             }
                         }
                     }
@@ -220,7 +241,8 @@ public final class LayoutPersistenceManager {
                     customColorHex: savedCol.customColorHex,
                     isCollapsed: savedCol.isCollapsed ?? false,
                     lockedWindowIds: lockedIds,
-                    customTabTitles: customTabTitles
+                    customTabTitles: customTabTitles,
+                    customTabColors: customTabColors
                 )
                 column.normalizeTabPresentation()
                 restoredColumns.append(column)

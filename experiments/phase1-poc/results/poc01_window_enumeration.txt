@@ -1,0 +1,18 @@
+== POC 01 window enumeration & activation ==
+macOS: Version 27.0.1 (Build 26A434)
+AXIsProcessTrusted=true CGPreflightScreenCaptureAccess=true CGPreflightPostEventAccess=true CGPreflightListenEventAccess=true
+bundleId=nil pid=37695
+CGWindowListCopyWindowInfo: onScreen=8 all=84
+layer histogram (all): -2147483626:1 -2147483624:4 -2147483622:3 -2147483603:1 -2147483602:4 0:39 3:3 20:1 21:1 23:1 24:8 25:4 26:2 101:2 999:3 3000:2 3003:1 4000:2 2147483628:1 2147483630:1
+layer-0 windows: 39 across 8 owners
+top owners: Brave Browser×17, Ghostty×6, Finder×6, WindowManager×3, CursorUIViewService×3, AutoFill×2, Vorssaint×1, Cloudflare WARP×1
+kCGWindowName present without Screen Recording: 84/84
+NSWorkspace regular apps: 3 -> Finder, Brave Browser, Ghostty
+frontmost: Brave Browser pid=1734
+AX window app=Finder title=
+AX window app=Brave Browser title=
+AX window app=Brave Browser title=
+AX window app=Brave Browser title=Alias S02E09 · Player · BingeBang - Brave – Timepas
+AX windows read: 4
+activate(Finder) returned=true frontmostBefore=Brave Browser frontmostAfter=Brave Browser changed=false
+ScreenCaptureKit SCShareableContent: requires Screen Recording permission (CGPreflightScreenCaptureAccess=true); call not exercised in this harness

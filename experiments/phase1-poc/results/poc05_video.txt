@@ -1,0 +1,10 @@
+== POC 05 video editing & output validation ==
+source clip generated: source.mp4 status=2 size=232599 bytes
+source probe (AVFoundation): duration=3.00s videoTracks=1 size=640x360 codec=avc1 bitrate=615kbps playable=true
+AVAssetExportSession(.preset960x540, trim 0.5–2.0s): status=3 3.4 ms, 134025 bytes, err=none
+  output probe (AVFoundation): duration=1.50s videoTracks=1 size=640x360 codec=avc1 bitrate=512kbps playable=true
+AVAssetExportSession(HEVCHighestQuality): status=3 89.9 ms, 145324 bytes → duration=1.00s videoTracks=1 size=640x360 codec=hvc1 bitrate=1150kbps playable=true
+/usr/bin/avconvert(PresetHEVC1920x1080, start 0.5 dur 1.5): exit=0 2091.5 ms 228849 bytes → duration=1.50s videoTracks=1 size=640x360 codec=hvc1 bitrate=1212kbps playable=true
+ffmpeg(-ss 0.5 -t 1.5 scale=960:540 libx264): exit=0 191.0 ms 93804 bytes → duration=1.50s videoTracks=1 size=960x540 codec=avc1 bitrate=492kbps playable=true
+ffprobe(ffmpeg output): codec_name=h264 width=960 height=540 duration=1.500000 
+AVAssetExportSession presets compatible with source: AVAssetExportPreset640x480, AVAssetExportPreset960x540, AVAssetExportPreset1280x720, AVAssetExportPreset1920x1080, AVAssetExportPreset3840x2160, AVAssetExportPresetAppleM4V480pSD, AVAssetExportPresetAppleM4V720pHD, AVAssetExportPresetAppleM4V1080pHD, AVAssetExportPresetAppleM4VAppleTV, AVAssetExportPresetAppleM4VCellular, AVAssetExportPresetAppleM4VWiFi, AVAssetExportPresetAppleM4ViPod… total 22

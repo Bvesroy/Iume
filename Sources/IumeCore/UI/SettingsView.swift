@@ -1,471 +1,414 @@
 import SwiftUI
+import AppKit
+import UniformTypeIdentifiers
 
-/// State-of-the-art macOS SwiftUI Settings Window for Iume.
+@MainActor
 public struct SettingsView: View {
-    @ObservedObject var settings = SettingsStore.shared
-    @ObservedObject var permissions = PermissionManager.shared
-    
+    @ObservedObject private var settings = SettingsStore.shared
+    @ObservedObject private var permissions = PermissionManager.shared
+    @ObservedObject private var router = SettingsRouter.shared
+
+    @State private var selectedPane: SettingsPaneID? = .general
+    @State private var searchQuery: String = ""
+
+    // Rules pane state
+    @State private var selectedBundleID: String?
+    @State private var showAddBundleSheet = false
+    @State private var manualBundleID = ""
+
+    // Shortcuts pane state
+    @State private var shortcutFilter = ""
+
+    // Diagnostics pane state
+    @State private var showResetConfirmation = false
+    @State private var diagnosticStatusMessage: String?
+
     public init() {}
-    
-    public var body: some View {
-        TabView {
-            generalTab
-                .tabItem { Label("General", systemImage: "gearshape.fill") }
-            
-            layoutTab
-                .tabItem { Label("Layout & Strip", systemImage: "rectangle.split.2x1.fill") }
-            
-            scrollingTab
-                .tabItem { Label("Smoothness & Physics", systemImage: "hand.draw.fill") }
-            
-            visualsTab
-                .tabItem { Label("Visuals & HUD", systemImage: "sparkles") }
-            
-            shortcutsTab
-                .tabItem { Label("Shortcuts", systemImage: "keyboard.fill") }
-            
-            rulesTab
-                .tabItem { Label("Rules", systemImage: "shield.slash.fill") }
-            
-            MacSetupView()
-                .tabItem { Label("Mac Setup", systemImage: "checkmark.seal.fill") }
-            
-            diagnosticsTab
-                .tabItem { Label("Diagnostics", systemImage: "wrench.and.screwdriver.fill") }
-        }
-        .frame(width: 680, height: 570)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+
+    private var filteredPanes: [SettingsPaneID] {
+        SettingsPaneID.allCases.filter { $0.matches(searchQuery) }
     }
-    
-    // MARK: - 1. General Tab
-    
-    private var generalTab: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(spacing: 16) {
-                // Status Hero Card
-                HStack(spacing: 16) {
+
+    private var ungroupedTopPanes: [SettingsPaneID] {
+        filteredPanes.filter { $0.section == nil && $0 == .general }
+    }
+
+    private var ungroupedBottomPanes: [SettingsPaneID] {
+        filteredPanes.filter { $0.section == nil && $0 == .diagnostics }
+    }
+
+    private var groupedSections: [(title: String, panes: [SettingsPaneID])] {
+        let order = ["Window Management", "Interface", "System"]
+        return order.compactMap { sectionTitle in
+            let items = filteredPanes.filter { $0.section == sectionTitle }
+            return items.isEmpty ? nil : (sectionTitle, items)
+        }
+    }
+
+    public var body: some View {
+        NavigationSplitView {
+            List(selection: $selectedPane) {
+                ForEach(ungroupedTopPanes) { pane in
+                    sidebarRow(pane)
+                }
+
+                ForEach(groupedSections, id: \.title) { group in
+                    Section(group.title) {
+                        ForEach(group.panes) { pane in
+                            sidebarRow(pane)
+                        }
+                    }
+                }
+
+                ForEach(ungroupedBottomPanes) { pane in
+                    sidebarRow(pane)
+                }
+            }
+            .listStyle(.sidebar)
+            .navigationSplitViewColumnWidth(
+                min: SettingsMetrics.sidebarMin,
+                ideal: SettingsMetrics.sidebarIdeal,
+                max: SettingsMetrics.sidebarMax
+            )
+            .searchable(text: $searchQuery, placement: .sidebar, prompt: "Search settings")
+        } detail: {
+            detailContent(for: selectedPane ?? .general)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .navigationTitle((selectedPane ?? .general).title)
+                .navigationSubtitle((selectedPane ?? .general).subtitle)
+        }
+        .frame(
+            minWidth: SettingsMetrics.windowMinWidth,
+            minHeight: SettingsMetrics.windowMinHeight
+        )
+        .onAppear {
+            if let requested = SettingsRouter.consumeStoredRequest() ?? router.requestedPane {
+                selectedPane = requested
+                router.requestedPane = nil
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: SettingsRouter.notification)) { _ in
+            if let requested = SettingsRouter.consumeStoredRequest() ?? router.requestedPane {
+                selectedPane = requested
+                router.requestedPane = nil
+            }
+        }
+        .onChange(of: router.requestedPane) { _, newPane in
+            if let newPane {
+                selectedPane = newPane
+                router.requestedPane = nil
+            }
+        }
+    }
+
+    private func sidebarRow(_ pane: SettingsPaneID) -> some View {
+        Label(pane.title, systemImage: pane.symbol)
+            .tag(pane)
+    }
+
+    @ViewBuilder
+    private func detailContent(for pane: SettingsPaneID) -> some View {
+        switch pane {
+        case .general:
+            generalPane
+        case .strip:
+            stripPane
+        case .tabs:
+            tabsPane
+        case .motion:
+            motionPane
+        case .appearance:
+            appearancePane
+        case .shortcuts:
+            shortcutsPane
+        case .rules:
+            rulesPane
+        case .macSetup:
+            MacSetupView()
+        case .diagnostics:
+            diagnosticsPane
+        }
+    }
+
+    // MARK: - General
+
+    private var generalPane: some View {
+        Form {
+            Section {
+                HStack(spacing: 14) {
                     ZStack {
-                        Circle()
-                            .fill(settings.isEnabled ? Color.green.opacity(0.18) : Color.orange.opacity(0.18))
-                            .frame(width: 48, height: 48)
-                        
-                        Image(systemName: settings.isEnabled ? "checkmark.circle.fill" : "pause.circle.fill")
-                            .font(.system(size: 26))
-                            .foregroundColor(settings.isEnabled ? .green : .orange)
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill((settings.isEnabled ? Color.green : Color.orange).opacity(0.14))
+                            .frame(width: 44, height: 44)
+                        Image(systemName: settings.isEnabled ? "rectangle.3.group.fill" : "pause.circle.fill")
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundStyle(settings.isEnabled ? Color.green : Color.orange)
                     }
-                    
+
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(settings.isEnabled ? "Iume Window Manager is Active" : "Iume Window Manager is Paused")
-                            .font(.headline)
-                            .foregroundColor(.primary)
-                        
-                        Text(settings.isEnabled ? "Continuous horizontal sliding strip enabled." : "Windows are unmanaged.")
-                            .font(.subheadline)
-                            .foregroundColor(.secondary)
+                        HStack(spacing: 8) {
+                            Text(settings.isEnabled ? "Iume Strip Active" : "Iume Strip Paused")
+                                .font(.headline)
+                            StatusIndicator(
+                                isGood: settings.isEnabled,
+                                text: settings.isEnabled ? "Running" : "Paused"
+                            )
+                        }
+                        Text(settings.isEnabled
+                             ? "Scrollable window strip, shortcuts, and gestures are running."
+                             : "Window management is paused. Enable to re-arrange the strip.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
-                    
+
                     Spacer()
-                    
+
                     Toggle("", isOn: Binding(
                         get: { settings.isEnabled },
-                        set: { newVal in
-                            if newVal {
+                        set: { newValue in
+                            if newValue {
                                 LaunchHUDController.shared.performKickstart()
                             } else {
                                 LaunchHUDController.shared.performStop()
                             }
                         }
                     ))
-                    .toggleStyle(.switch)
                     .labelsHidden()
+                    .toggleStyle(.switch)
                 }
-                .padding(16)
-                .background(settingsCardBackground)
-                
-                // Primary Action Center
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Instant Control")
-                        .font(.caption)
-                        .fontWeight(.semibold)
-                        .foregroundColor(.secondary)
-                        .textCase(.uppercase)
-                    
-                    HStack(spacing: 12) {
-                        Button(action: {
-                            LaunchHUDController.shared.performKickstart()
-                        }) {
-                            HStack(spacing: 8) {
-                                Image(systemName: "bolt.fill")
-                                    .font(.system(size: 14, weight: .bold))
-                                Text("Kickstart & Re-arrange Strip")
-                                    .fontWeight(.medium)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(Color.accentColor)
-                        
-                        Button(action: {
-                            LaunchHUDController.shared.performStop()
-                        }) {
-                            HStack(spacing: 8) {
-                                Image(systemName: "stop.circle.fill")
-                                    .font(.system(size: 14))
-                                Text("Stop & Restore Windows")
-                                    .fontWeight(.medium)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8)
-                        }
-                        .buttonStyle(.bordered)
+                .padding(.vertical, 4)
+            } header: {
+                Text("Engine Status")
+            }
+
+            Section("Instant Control") {
+                HStack(spacing: 10) {
+                    Button {
+                        LaunchHUDController.shared.performKickstart()
+                    } label: {
+                        Label("Kickstart & Re-arrange", systemImage: "play.fill")
                     }
-                    
-                    Button(action: {
-                        LaunchHUDController.shared.show()
-                    }) {
-                        HStack {
-                            Image(systemName: "macwindow.on.rectangle")
-                            Text("Open Slide Launch Control Overlay")
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.caption2)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
+                    .buttonStyle(.borderedProminent)
+
+                    Button {
+                        LaunchHUDController.shared.performStop()
+                    } label: {
+                        Label("Stop & Restore Windows", systemImage: "stop.fill")
                     }
-                    .buttonStyle(.plain)
-                    .background(Color.secondary.opacity(0.08))
-                    .cornerRadius(8)
+                    .buttonStyle(.bordered)
                 }
-                .padding(16)
-                .background(settingsCardBackground)
-                
-                // System Options
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("System Integration")
-                        .font(.caption)
-                        .fontWeight(.semibold)
-                        .foregroundColor(.secondary)
-                        .textCase(.uppercase)
-                    
-                    Toggle(isOn: $settings.launchAtLogin) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Launch at Login")
-                                .font(.body)
-                            Text("Automatically start Iume when you log into your Mac.")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
+
+                Button {
+                    LaunchHUDController.shared.show()
+                } label: {
+                    Label("Open Slide Launch Control Overlay", systemImage: "rectangle.on.rectangle.angled")
+                }
+                .buttonStyle(.bordered)
+            }
+
+            Section("System Integration") {
+                Toggle(isOn: $settings.launchAtLogin) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Launch Iume at Login")
+                        Text("Automatically start the window strip when you sign in to macOS.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
-                    
-                    Divider()
-                    
-                    HStack {
-                        Image(systemName: permissions.hasAccessibilityPermission ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
-                            .foregroundColor(permissions.hasAccessibilityPermission ? .green : .orange)
-                        
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(permissions.hasAccessibilityPermission ? "Accessibility Permission: Granted" : "Accessibility Permission: Missing")
-                                .font(.body)
-                            Text("Required for macOS window positioning and gesture interception.")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                        
-                        Spacer()
-                        
+                }
+                .toggleStyle(.checkbox)
+
+                LabeledContent("Accessibility Permission") {
+                    HStack(spacing: 10) {
+                        StatusIndicator(
+                            isGood: permissions.hasAccessibilityPermission,
+                            text: permissions.hasAccessibilityPermission ? "Granted" : "Required"
+                        )
                         if !permissions.hasAccessibilityPermission {
                             Button("Grant Access") {
-                                permissions.openAccessibilityPreferences()
+                                permissions.requestPermissionExplicitly()
                             }
                             .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+
+                            Button("Open Settings") {
+                                permissions.openAccessibilityPreferences()
+                            }
+                            .buttonStyle(.bordered)
                             .controlSize(.small)
                         }
                     }
                 }
-                .padding(16)
-                .background(settingsCardBackground)
-                
+            }
+
+            Section {
                 HStack {
                     Text("Iume Window Manager")
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     Spacer()
-                    Text("Vibecoded by BvesRoy 😉")
-                        .font(.caption2)
-                        .fontWeight(.medium)
-                        .foregroundColor(.secondary)
+                    Text("Vibecoded by BvesRoy")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
                 }
-                .padding(.horizontal, 4)
-                .padding(.top, 4)
             }
-            .padding(.vertical, 8)
         }
+        .formStyle(.grouped)
     }
-    
-    // MARK: - 2. Layout & Strip Tab
-    
-    private var layoutTab: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(spacing: 16) {
-                // Live Interactive Strip Preview Card
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Text("Live Layout Preview")
-                            .font(.caption)
-                            .fontWeight(.semibold)
-                            .foregroundColor(.secondary)
-                            .textCase(.uppercase)
-                        Spacer()
-                        Text("Gap: \(Int(settings.windowGap))pt  •  Margins: \(Int(settings.edgeMargins.top))pt  •  Ratio: \(Int(settings.defaultColumnWidthRatio * 100))%")
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                            .monospacedDigit()
-                    }
-                    
+
+    // MARK: - Layout & Strip
+
+    private var stripPane: some View {
+        Form {
+            Section("Live Strip Preview") {
+                PreviewSurface {
                     LiveStripPreviewView(
-                        windowGap: settings.windowGap,
+                        windowGap: settings.appsEdgeTogether ? 0 : settings.windowGap,
                         edgeMargins: settings.edgeMargins,
                         columnRatio: settings.defaultColumnWidthRatio,
                         centerMode: settings.centerMode
                     )
-                    .frame(height: 85)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .frame(height: 112)
                 }
-                .padding(14)
-                .background(settingsCardBackground)
-                
-                // Gap and Margins Card (Apps Edge Together & Spacing)
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack {
-                        Text("Window Edges & Spacing")
-                            .font(.caption)
-                            .fontWeight(.semibold)
-                            .foregroundColor(.secondary)
-                            .textCase(.uppercase)
-                        Spacer()
+            }
+
+            Section("Window Edges & Spacing") {
+                Toggle(isOn: $settings.appsEdgeTogether) {
+                    HStack(spacing: 8) {
+                        Text("Apps Touch Edge-to-Edge")
                         if settings.appsEdgeTogether {
-                            Text("EDGES LOCKED TOGETHER")
-                                .font(.caption2)
-                                .fontWeight(.bold)
+                            Text("EDGES LOCKED")
+                                .font(.system(size: 9, weight: .bold, design: .rounded))
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .background(Color.accentColor.opacity(0.15))
-                                .foregroundColor(.accentColor)
-                                .cornerRadius(4)
+                                .background(Color.accentColor.opacity(0.14), in: Capsule())
+                                .foregroundStyle(Color.accentColor)
                         }
                     }
-                    
-                    // Apps Edge Together Toggle
-                    Toggle(isOn: $settings.appsEdgeTogether) {
-                        HStack(spacing: 10) {
-                            Image(systemName: "rectangle.split.2x1.fill")
-                                .font(.title3)
-                                .foregroundColor(.accentColor)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Apps Edge Together (Zero Gap)")
-                                    .font(.body)
-                                    .fontWeight(.medium)
-                                Text("Locks adjacent window borders seamlessly together with 0 pt space between strips.")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                            }
-                        }
-                    }
-                    .toggleStyle(.switch)
-                    
-                    Toggle(isOn: $settings.edgeSnapping) {
-                        HStack(spacing: 10) {
-                            Image(systemName: "arrow.left.and.right.righttriangle.left.righttriangle.fill")
-                                .font(.title3)
-                                .foregroundColor(.blue)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Magnetic Window Snapping & Adhesion")
-                                    .font(.body)
-                                Text("Adjacent windows remain together like magnets. Windows automatically snap together when brought closer with zero flicker.")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                            }
-                        }
-                    }
-                    .toggleStyle(.switch)
-                    
-                    Divider()
-                    
-                    // Inner Window Gap
+                }
+                .toggleStyle(.checkbox)
+
+                Toggle("Snap Windows to Edges During Resize", isOn: $settings.edgeSnapping)
+                    .toggleStyle(.checkbox)
+
+                if !settings.appsEdgeTogether {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
-                            Text("Inner Window Gap:")
-                                .font(.body)
+                            Text("Gap Between Columns")
                             Spacer()
-                            Text("\(Int(settings.windowGap)) pt")
-                                .font(.body)
-                                .fontWeight(.semibold)
-                                .monospacedDigit()
+                            Text("\(Int(settings.windowGap)) px")
+                                .font(.body.monospacedDigit())
+                                .foregroundStyle(.secondary)
                         }
-                        
                         Slider(value: $settings.windowGap, in: 0...32, step: 2)
-                        
-                        HStack(spacing: 6) {
-                            presetPill("Together (0 pt)", isSelected: settings.windowGap == 0) {
-                                settings.appsEdgeTogether = true
-                            }
-                            presetPill("Compact (4 pt)", isSelected: settings.windowGap == 4) {
-                                settings.windowGap = 4
-                            }
-                            presetPill("Standard (8 pt)", isSelected: settings.windowGap == 8) {
-                                settings.windowGap = 8
-                            }
-                            presetPill("Comfortable (12 pt)", isSelected: settings.windowGap == 12) {
-                                settings.windowGap = 12
-                            }
-                            presetPill("Spacious (16 pt)", isSelected: settings.windowGap == 16) {
-                                settings.windowGap = 16
-                            }
+                        Picker("Gap Presets", selection: Binding(
+                            get: { nearestPreset(settings.windowGap, in: [0, 4, 8, 12, 16]) },
+                            set: { settings.windowGap = $0 }
+                        )) {
+                            Text("0 px").tag(0.0)
+                            Text("4 px").tag(4.0)
+                            Text("8 px").tag(8.0)
+                            Text("12 px").tag(12.0)
+                            Text("16 px").tag(16.0)
                         }
-                    }
-                    
-                    Divider()
-                    
-                    // Outer Screen Margins
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text("Screen Outer Margins:")
-                                .font(.body)
-                            Spacer()
-                            Text("\(Int(settings.edgeMargins.top)) pt")
-                                .font(.body)
-                                .fontWeight(.semibold)
-                                .monospacedDigit()
-                        }
-                        
-                        Slider(value: Binding(
-                            get: { settings.edgeMargins.top },
-                            set: { newVal in
-                                settings.edgeMargins = EdgeMargins(top: newVal, bottom: newVal, left: newVal, right: newVal)
-                            }
-                        ), in: 0...32, step: 2)
-                        
-                        HStack(spacing: 6) {
-                            presetPill("Flush Screen (0 pt)", isSelected: settings.edgeMargins.top == 0) {
-                                settings.edgeMargins = EdgeMargins(top: 0, bottom: 0, left: 0, right: 0)
-                            }
-                            presetPill("Compact (4 pt)", isSelected: settings.edgeMargins.top == 4) {
-                                settings.edgeMargins = EdgeMargins(top: 4, bottom: 4, left: 4, right: 4)
-                            }
-                            presetPill("Standard (8 pt)", isSelected: settings.edgeMargins.top == 8) {
-                                settings.edgeMargins = EdgeMargins(top: 8, bottom: 8, left: 8, right: 8)
-                            }
-                            presetPill("Comfortable (16 pt)", isSelected: settings.edgeMargins.top == 16) {
-                                settings.edgeMargins = EdgeMargins(top: 16, bottom: 16, left: 16, right: 16)
-                            }
-                        }
-                        
-                        Divider()
-                            .padding(.vertical, 4)
-                        
-                        Toggle("Smart Margins (Zero margins when single window is open)", isOn: $settings.smartWindowMargins)
-                        Toggle("Disable Margins on Built-in Laptop Display", isOn: $settings.disablePaddingOnBuiltinDisplay)
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
                     }
                 }
-                .padding(16)
-                .background(settingsCardBackground)
-                
-                // Column Width Sizing Card
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Column Geometry")
-                        .font(.caption)
-                        .fontWeight(.semibold)
-                        .foregroundColor(.secondary)
-                        .textCase(.uppercase)
-                    
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text("Default Column Width Ratio:")
-                            Spacer()
-                            Text(String(format: "%.0f%% of Screen", settings.defaultColumnWidthRatio * 100))
-                                .fontWeight(.semibold)
-                                .monospacedDigit()
-                        }
-                        
-                        Slider(value: $settings.defaultColumnWidthRatio, in: 0.25...0.90, step: 0.05)
-                        
-                        HStack(spacing: 6) {
-                            presetPill("33% (1/3)", isSelected: abs(settings.defaultColumnWidthRatio - 0.333) < 0.03) {
-                                settings.defaultColumnWidthRatio = 0.333
-                            }
-                            presetPill("50% (1/2)", isSelected: abs(settings.defaultColumnWidthRatio - 0.50) < 0.03) {
-                                settings.defaultColumnWidthRatio = 0.50
-                            }
-                            presetPill("66% (2/3)", isSelected: abs(settings.defaultColumnWidthRatio - 0.667) < 0.03) {
-                                settings.defaultColumnWidthRatio = 0.667
-                            }
-                            presetPill("75% (3/4)", isSelected: abs(settings.defaultColumnWidthRatio - 0.75) < 0.03) {
-                                settings.defaultColumnWidthRatio = 0.75
-                            }
-                        }
-                    }
-                }
-                .padding(16)
-                .background(settingsCardBackground)
-                
-                // Alignment & Center Mode Card
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Strip Alignment & Centering Mode")
-                        .font(.caption)
-                        .fontWeight(.semibold)
-                        .foregroundColor(.secondary)
-                        .textCase(.uppercase)
-                    
-                    Picker("Center Mode", selection: $settings.centerMode) {
-                        Text("Flush Edge-to-Edge (Never Center) - Recommended").tag(CenterMode.never)
-                        Text("Center on Overflow (When Strip > Screen)").tag(CenterMode.onOverflow)
-                        Text("Always Center Active Window").tag(CenterMode.always)
-                    }
-                    .pickerStyle(.radioGroup)
-                    
-                    Text(centerModeExplanation)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                    
-                    Divider()
-                    
-                    Picker("New Window Placement", selection: $settings.insertionPolicy) {
-                        ForEach(InsertionPolicy.allCases, id: \.self) { policy in
-                            Text(policy.rawValue).tag(policy)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                }
-                .padding(16)
-                .background(settingsCardBackground)
-                
-                // Multi-Monitor Per-Display Management Card
-                VStack(alignment: .leading, spacing: 12) {
+
+                VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Text("Displays (One Strip Per Display)")
-                            .font(.caption)
-                            .fontWeight(.semibold)
-                            .foregroundColor(.secondary)
-                            .textCase(.uppercase)
+                        Text("Screen Edge Padding")
                         Spacer()
-                        Button("Send Active Window to Next Display (⌃⌥N)") {
-                            WorkspaceManager.shared.sendFocusedColumnToNextDisplay(follow: true)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        Text("\(Int(settings.edgeMargins.top)) px")
+                            .font(.body.monospacedDigit())
+                            .foregroundStyle(.secondary)
                     }
-                    
-                    Text("Switch Iume off for any display (such as a presentation screen or portrait monitor) to leave windows there untouched.")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                    
-                    ForEach(WorkspaceManager.shared.displayManager.activeDisplays, id: \.id) { display in
-                        let isManaged = !settings.disabledDisplayIds.contains(display.id)
-                        Toggle(isOn: Binding(
-                            get: { isManaged },
+                    Slider(
+                        value: Binding(
+                            get: { settings.edgeMargins.top },
+                            set: { settings.edgeMargins = EdgeMargins(top: $0, bottom: $0, left: $0, right: $0) }
+                        ),
+                        in: 0...32,
+                        step: 2
+                    )
+                    Picker("Margin Presets", selection: Binding(
+                        get: { nearestPreset(settings.edgeMargins.top, in: [0, 4, 8, 16]) },
+                        set: { settings.edgeMargins = EdgeMargins(top: $0, bottom: $0, left: $0, right: $0) }
+                    )) {
+                        Text("0 px").tag(0.0)
+                        Text("4 px").tag(4.0)
+                        Text("8 px").tag(8.0)
+                        Text("16 px").tag(16.0)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                }
+
+                Toggle("Smart Window Margins (Inset Oversized Apps)", isOn: $settings.smartWindowMargins)
+                    .toggleStyle(.checkbox)
+
+                Toggle("Disable Padding on Built-in MacBook Display", isOn: $settings.disablePaddingOnBuiltinDisplay)
+                    .toggleStyle(.checkbox)
+            }
+
+            Section("Column Geometry") {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Default Column Width")
+                        Spacer()
+                        Text("\(Int(settings.defaultColumnWidthRatio * 100))%")
+                            .font(.body.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    Slider(value: $settings.defaultColumnWidthRatio, in: 0.25...0.90, step: 0.05)
+                    Picker("Width Presets", selection: Binding(
+                        get: { nearestPreset(settings.defaultColumnWidthRatio, in: [0.33, 0.50, 0.66, 0.75]) },
+                        set: { settings.defaultColumnWidthRatio = $0 }
+                    )) {
+                        Text("33%").tag(0.33)
+                        Text("50%").tag(0.50)
+                        Text("66%").tag(0.66)
+                        Text("75%").tag(0.75)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                }
+            }
+
+            Section("Strip Alignment & Insertion") {
+                Picker("Center Focused Column", selection: $settings.centerMode) {
+                    ForEach(CenterMode.allCases, id: \.self) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
+                }
+                .pickerStyle(.radioGroup)
+
+                Text(centerModeDescription(settings.centerMode))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                Picker("New Window Placement", selection: $settings.insertionPolicy) {
+                    ForEach(InsertionPolicy.allCases, id: \.self) { policy in
+                        Text(policy.rawValue).tag(policy)
+                    }
+                }
+                .pickerStyle(.menu)
+            }
+
+            Section("Displays") {
+                Button {
+                    WorkspaceManager.shared.sendFocusedColumnToNextDisplay(follow: true)
+                } label: {
+                    Label("Send Active Window to Next Display (⌃⌥N)", systemImage: "display.2")
+                }
+                .buttonStyle(.bordered)
+
+                ForEach(WorkspaceManager.shared.displayManager.activeDisplays, id: \.id) { display in
+                    let isDisabled = settings.disabledDisplayIds.contains(display.id)
+                    Toggle(
+                        "\(display.name) (\(Int(display.frame.width))×\(Int(display.frame.height)))",
+                        isOn: Binding(
+                            get: { !isDisabled },
                             set: { enabled in
                                 if enabled {
                                     settings.disabledDisplayIds.removeAll { $0 == display.id }
@@ -474,928 +417,541 @@ public struct SettingsView: View {
                                 }
                                 WorkspaceManager.shared.applyLayout(animated: true)
                             }
-                        )) {
-                            HStack(spacing: 8) {
-                                Image(systemName: "display")
-                                    .foregroundColor(isManaged ? .accentColor : .secondary)
-                                Text("\(display.name) (\(Int(display.frame.width))×\(Int(display.frame.height)))")
-                                    .font(.body)
-                                if display.isPrimary {
-                                    Text("Primary")
-                                        .font(.caption2)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(Color.secondary.opacity(0.15))
-                                        .cornerRadius(4)
-                                }
-                            }
-                        }
-                    }
+                        )
+                    )
+                    .toggleStyle(.checkbox)
                 }
-                .padding(16)
-                .background(settingsCardBackground)
-                
-                // Browser-Style Window Tab Grouping Card
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack {
-                        Image(systemName: "rectangle.stack.badge.plus")
-                            .font(.title3)
-                            .foregroundColor(.accentColor)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Browser-Style Window Tab Grouping")
-                                .font(.headline)
-                            Text("Combine multiple windows of the same app into a single window with a Chrome-style tab bar.")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                        Spacer()
-                    }
-                    
-                    Toggle(isOn: $settings.autoTabSameAppWindows) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Auto-Tab Same Application Windows")
-                                .font(.body)
-                                .fontWeight(.medium)
-                            Text("Automatically group newly opened windows of the same application together into tabs.")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                    .toggleStyle(.switch)
-                    
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Smart Grouping Policy")
-                            .font(.body)
-                            .fontWeight(.medium)
-                        Picker("", selection: $settings.smartGroupingPolicy) {
-                            Text("Same App").tag(SmartGroupingPolicy.sameApp)
-                            Text("Manual Only").tag(SmartGroupingPolicy.manualOnly)
-                            Text("Ask on Window").tag(SmartGroupingPolicy.askOnNewWindow)
-                        }
-                        .pickerStyle(.segmented)
-                        Text("Defines how new windows are organized when launched.")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-                    
-                    Toggle(isOn: $settings.tabBarCompactMode) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Compact Tab Bar Mode")
-                                .font(.body)
-                                .fontWeight(.medium)
-                            Text("Minimizes tab padding and height for high-density, low-profile tab bars.")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                    .toggleStyle(.switch)
-                    
-                    Toggle(isOn: $settings.allowCrossAppGrouping) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Allow Cross-Application Grouping")
-                                .font(.body)
-                                .fontWeight(.medium)
-                            Text("Permits drag-and-drop grouping across different applications into unified task workspaces.")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                    .toggleStyle(.switch)
-                    
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text("Tab Detach Tear-Off Threshold")
-                                .font(.body)
-                                .fontWeight(.medium)
-                            Spacer()
-                            Text("\(Int(settings.tabDetachThreshold)) pt")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                        Slider(value: $settings.tabDetachThreshold, in: 40...160, step: 5)
-                        Text("Vertical drag distance outside the tab bar required to detach a tab into an independent window.")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-                    
-                    Divider()
-                    
-                    HStack(spacing: 8) {
-                        Button("Tab Focused App (⌃⌥T)") {
-                            WorkspaceManager.shared.tabSameAppWindows()
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                        
-                        Button("Tab All Apps Across Display (⌃⌥⌘T)") {
-                            WorkspaceManager.shared.tabAllSameAppWindows()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    }
-                    
-                    HStack(spacing: 8) {
-                        Button("New Tab (⌃⌥⌘N)") {
-                            WorkspaceManager.shared.addTabToFocusedColumn()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        
-                        Button("Close Tab (⌃⌥⇧W)") {
-                            WorkspaceManager.shared.closeActiveTab()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        
-                        Button("Detach Tab (⌃⌥⌘D)") {
-                            WorkspaceManager.shared.detachActiveTab()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        
-                        Button("Ungroup All (⌃⌥⇧U)") {
-                            WorkspaceManager.shared.ungroupFocusedTabGroup()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    }
-                    
-                    HStack(spacing: 8) {
-                        Button("Reorder Tab Left (⌃⌥⇧[)") {
-                            WorkspaceManager.shared.reorderActiveTabInFocusedColumn(direction: -1)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        
-                        Button("Reorder Tab Right (⌃⌥⇧])") {
-                            WorkspaceManager.shared.reorderActiveTabInFocusedColumn(direction: 1)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    }
-                }
-                .padding(16)
-                .background(settingsCardBackground)
-                
-                // Tab Motion & Effects Card (user-selectable transitions)
-                TabEffectsSettingsCard()
-                
-                // Window Navigation & Focus Controls Card
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack {
-                        Image(systemName: "arrow.triangle.swap")
-                            .font(.title3)
-                            .foregroundColor(.accentColor)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Window Navigation & Strip Controls")
-                                .font(.headline)
-                            Text("Keyboard navigation, wrap-around focus, column full-width toggling, and tab cycling.")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                        Spacer()
-                    }
-                    
-                    Toggle(isOn: $settings.wrapAroundFocus) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Wrap-Around Focus Navigation")
-                                .font(.body)
-                                .fontWeight(.medium)
-                            Text("Loop smoothly between first and last columns when moving past the strip boundaries.")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                    .toggleStyle(.switch)
-                    
-                    Toggle(isOn: $settings.cycleTabsBeforeColumns) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Cycle Tabs Before Columns (⌃⌥Tab)")
-                                .font(.body)
-                                .fontWeight(.medium)
-                            Text("Inside browser-style tab groups, ⌃⌥Tab cycles tabs in the active group rather than hopping columns.")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                    .toggleStyle(.switch)
-                    
-                    Toggle(isOn: $settings.fullWidthToggleRestoresRatio) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Full Width Shortcut Toggles Back (⌃⌥Return / ⌃⌥F)")
-                                .font(.body)
-                                .fontWeight(.medium)
-                            Text("Pressing Full Width on an already full-screen column restores its previous width ratio.")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                    .toggleStyle(.switch)
-                    
-                    Divider()
-                    
-                    Text("Interactive Action Controls")
-                        .font(.caption)
-                        .fontWeight(.semibold)
-                        .foregroundColor(.secondary)
-                        .textCase(.uppercase)
-                    
-                    HStack(spacing: 8) {
-                        Button("Prev (⌃⌥H)") {
-                            WorkspaceManager.shared.focusPreviousWindow()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        
-                        Button("Next (⌃⌥L)") {
-                            WorkspaceManager.shared.focusNextWindow()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        
-                        Button("Above (⌃⌥K)") {
-                            WorkspaceManager.shared.focusWindowAbove()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        
-                        Button("Down (⌃⌥J)") {
-                            WorkspaceManager.shared.focusWindowDown()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        
-                        Button("Cycle (⌃⌥Tab)") {
-                            WorkspaceManager.shared.cycleNextWindowOrTab()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    }
-                    
-                    HStack(spacing: 8) {
-                        Button("Move Col Left (⌃⌥⇧H)") {
-                            WorkspaceManager.shared.moveColumnLeft()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        
-                        Button("Move Col Right (⌃⌥⇧L)") {
-                            WorkspaceManager.shared.moveColumnRight()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        
-                        Button("Full Width (⌃⌥F)") {
-                            WorkspaceManager.shared.toggleFullWidthColumn()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        
-                        Button("Close Window (⌃⌥W)") {
-                            WorkspaceManager.shared.closeActiveWindow()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    }
-                }
-                .padding(16)
-                .background(settingsCardBackground)
             }
-            .padding(.vertical, 8)
         }
+        .formStyle(.grouped)
     }
-    
-    private var centerModeExplanation: String {
-        switch settings.centerMode {
-        case .never:
-            return "✓ Windows tile tightly side-by-side without empty side gaps. Scrolling only occurs when navigating to offscreen windows."
-        case .onOverflow:
-            return "Windows are flush when they fit on screen; when total strip width exceeds the screen, the active window centers."
-        case .always:
-            return "Active window is locked in the physical center of the screen."
-        }
-    }
-    
-    // MARK: - 3. Smoothness & Physics Tab
-    
-    private var scrollingTab: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(spacing: 16) {
-                // Interactive Rotary Smoothness Dial Studio
-                VStack(spacing: 14) {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Smooth Scrolling Studio")
-                                .font(.headline)
-                            Text("Wheel, coast & settle dynamics · direct touch stays low-latency")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                        Spacer()
-                    }
-                    
-                    SmoothScrollWheelView(smoothness: $settings.scrollSmoothness)
 
-                    Text("Smooth Scrolling: Gradual movement between positions; governs wheel interpolation and settle dynamics without relying on gesture momentum. Direct two-finger tracking remains deterministic 1:1 resampled.")
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+    // MARK: - Tabs & Grouping
+
+    private var tabsPane: some View {
+        Form {
+            Section("Browser-Style Tab Grouping") {
+                Toggle("Auto-Tab Same App Windows", isOn: $settings.autoTabSameAppWindows)
+                    .toggleStyle(.checkbox)
+
+                Picker("Grouping Policy", selection: $settings.smartGroupingPolicy) {
+                    ForEach(SmartGroupingPolicy.allCases, id: \.self) { policy in
+                        Text(policy.rawValue).tag(policy)
+                    }
                 }
-                .padding(16)
-                .background(settingsCardBackground)
-                
-                // Live Interactive Scroll Test Track
-                VStack(alignment: .leading, spacing: 10) {
+                .pickerStyle(.segmented)
+
+                Toggle("Compact Tab Bar Mode", isOn: $settings.tabBarCompactMode)
+                    .toggleStyle(.checkbox)
+
+                Toggle("Allow Cross-App Tab Grouping", isOn: $settings.allowCrossAppGrouping)
+                    .toggleStyle(.checkbox)
+
+                VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Image(systemName: "hand.draw")
-                            .foregroundColor(.accentColor)
-                        Text("Interactive Trackpad Test Track")
-                            .font(.caption)
-                            .fontWeight(.semibold)
-                            .foregroundColor(.secondary)
-                            .textCase(.uppercase)
+                        Text("Drag Detach Threshold")
                         Spacer()
-                        Text("Swipe horizontally with 2 fingers")
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
+                        Text("\(Int(settings.tabDetachThreshold)) px")
+                            .font(.body.monospacedDigit())
+                            .foregroundStyle(.secondary)
                     }
-                    
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: CGFloat(settings.windowGap > 0 ? settings.windowGap : 8)) {
-                            ForEach(1...8, id: \.self) { i in
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(
-                                        LinearGradient(
-                                            colors: [Color.accentColor.opacity(0.8), Color.blue.opacity(0.5)],
-                                            startPoint: .topLeading,
-                                            endPoint: .bottomTrailing
-                                        )
-                                    )
-                                    .frame(width: 130, height: 65)
-                                    .overlay(
-                                        VStack(spacing: 2) {
-                                            Image(systemName: "macwindow")
-                                                .font(.system(size: 15))
-                                            Text("Window \(i)")
-                                                .font(.system(size: 11, weight: .semibold, design: .rounded))
-                                        }
-                                        .foregroundColor(.white)
-                                    )
-                                    .shadow(color: Color.black.opacity(0.12), radius: 3, x: 0, y: 1)
-                            }
-                        }
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 4)
-                    }
-                    .frame(height: 75)
+                    Slider(value: $settings.tabDetachThreshold, in: 40...160, step: 5)
                 }
-                .padding(14)
-                .background(settingsCardBackground)
-                
-                // Physics Tuning & Deceleration / Friction Card
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("Deceleration & Friction")
-                        .font(.caption)
-                        .fontWeight(.semibold)
-                        .foregroundColor(.secondary)
-                        .textCase(.uppercase)
+            }
 
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Deceleration Factor:")
-                                .font(.body)
-                                .fontWeight(.medium)
-                            Text("Governs how quickly scrolling slows down after release")
-                                .font(.caption2)
-                                .foregroundColor(.secondary)
+            Section("Tab Motion & Effects") {
+                TabEffectsSettingsCard()
+            }
+
+            Section("Window Navigation") {
+                Toggle("Wrap Around Strip Ends", isOn: $settings.wrapAroundFocus)
+                    .toggleStyle(.checkbox)
+                Toggle("Cycle Tabs Before Moving Between Columns", isOn: $settings.cycleTabsBeforeColumns)
+                    .toggleStyle(.checkbox)
+                Toggle("Full Width Toggle Restores Previous Size", isOn: $settings.fullWidthToggleRestoresRatio)
+                    .toggleStyle(.checkbox)
+            }
+
+            Section {
+                DisclosureGroup("Quick Actions & Testing") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Tab Actions")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], alignment: .leading, spacing: 8) {
+                            Button("Tab Focused App") { WorkspaceManager.shared.tabSameAppWindows() }
+                            Button("Tab All Windows") { WorkspaceManager.shared.tabAllSameAppWindows() }
+                            Button("New Tab in Group") { WorkspaceManager.shared.addTabToFocusedColumn() }
+                            Button("Close Tab") { WorkspaceManager.shared.closeActiveTab() }
+                            Button("Detach Tab") { WorkspaceManager.shared.detachActiveTab() }
+                            Button("Ungroup All") { WorkspaceManager.shared.ungroupFocusedTabGroup() }
+                            Button("Reorder Left") { WorkspaceManager.shared.reorderActiveTabInFocusedColumn(direction: -1) }
+                            Button("Reorder Right") { WorkspaceManager.shared.reorderActiveTabInFocusedColumn(direction: 1) }
                         }
-                        Spacer()
-                        Text(String(format: "%.3f", settings.scrollDeceleration))
-                            .fontWeight(.semibold)
-                            .monospacedDigit()
-                    }
-                    HStack {
-                        Text("High Friction (Fast Stop)")
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                        Spacer()
-                        Text("Low Friction (Long Glide)")
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                    }
-                    Slider(value: $settings.scrollDeceleration, in: 0.88...0.995, step: 0.005)
-
-                    Divider()
-
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Scroll Sensitivity:")
-                            Text("Trackpad / wheel delta multiplier")
-                                .font(.caption2)
-                                .foregroundColor(.secondary)
-                        }
-                        Spacer()
-                        Text(String(format: "%.1f×", settings.scrollSensitivity))
-                            .fontWeight(.semibold)
-                            .monospacedDigit()
-                    }
-                    Slider(value: $settings.scrollSensitivity, in: 0.5...2.5, step: 0.1)
-
-                    Divider()
-
-                    HStack {
-                        Text("Transition Animation Speed:")
-                        Spacer()
-                        Text(String(format: "%.2fs", settings.animationDuration))
-                            .fontWeight(.semibold)
-                            .monospacedDigit()
-                    }
-                    Slider(value: $settings.animationDuration, in: 0.08...0.45, step: 0.02)
-                }
-                .padding(16)
-                .background(settingsCardBackground)
-
-                // Inertial, Momentum & Kinetic Scrolling Card
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("Inertial, Momentum & Kinetic Scrolling")
-                        .font(.caption)
-                        .fontWeight(.semibold)
-                        .foregroundColor(.secondary)
-                        .textCase(.uppercase)
-
-                    Toggle(isOn: $settings.inertialScrolling) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Inertial Scrolling")
-                                .font(.body)
-                                .fontWeight(.medium)
-                            Text("Scrolling continues on inertia after your fingers leave the trackpad.")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                    }
-
-                    if settings.inertialScrolling {
-                        Toggle(isOn: $settings.momentumScrolling) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Momentum Scrolling")
-                                    .font(.body)
-                                    .fontWeight(.medium)
-                                Text("Coasting effect driven directly by the release velocity of your gesture.")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                            }
-                        }
-
-                        if settings.momentumScrolling {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Gesture Velocity Multiplier:")
-                                        .font(.subheadline)
-                                    Text("Scales release speed into scrolling kinetic energy")
-                                        .font(.caption2)
-                                        .foregroundColor(.secondary)
-                                }
-                                Spacer()
-                                Text(String(format: "%.1f×", settings.momentumMultiplier))
-                                    .fontWeight(.semibold)
-                                    .monospacedDigit()
-                            }
-                            Slider(value: $settings.momentumMultiplier, in: 0.5...2.5, step: 0.1)
-                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
 
                         Divider()
 
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Kinetic Scrolling Profile")
-                                .font(.body)
-                                .fontWeight(.medium)
+                        Text("Strip Actions")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], alignment: .leading, spacing: 8) {
+                            Button("Focus Previous") { WorkspaceManager.shared.focusPreviousWindow() }
+                            Button("Focus Next") { WorkspaceManager.shared.focusNextWindow() }
+                            Button("Focus Above") { WorkspaceManager.shared.focusWindowAbove() }
+                            Button("Focus Down") { WorkspaceManager.shared.focusWindowDown() }
+                            Button("Cycle") { WorkspaceManager.shared.cycleNextWindowOrTab() }
+                            Button("Move Col Left") { WorkspaceManager.shared.moveColumnLeft() }
+                            Button("Move Col Right") { WorkspaceManager.shared.moveColumnRight() }
+                            Button("Toggle Full Width") { WorkspaceManager.shared.toggleFullWidthColumn() }
+                            Button("Close Window", role: .destructive) { WorkspaceManager.shared.closeActiveWindow() }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                    .padding(.vertical, 6)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
 
-                            Picker("", selection: $settings.kineticScrollingProfile) {
-                                ForEach(KineticScrollingProfile.allCases) { profile in
-                                    Text(profile.displayName).tag(profile)
-                                }
-                            }
-                            .pickerStyle(.segmented)
+    // MARK: - Motion & Physics
 
-                            Text(settings.kineticScrollingProfile.description)
-                                .font(.caption2)
-                                .foregroundColor(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
+    private var motionPane: some View {
+        Form {
+            Section("Scroll Smoothness Dial") {
+                SmoothScrollWheelView(smoothness: $settings.scrollSmoothness)
+                    .padding(.vertical, 6)
+
+                HStack {
+                    Text("Fine Adjustment")
+                    Slider(value: $settings.scrollSmoothness, in: 0.05...1.0, step: 0.05)
+                    Stepper(
+                        "",
+                        value: $settings.scrollSmoothness,
+                        in: 0.05...1.0,
+                        step: 0.05
+                    )
+                    .labelsHidden()
+                }
+            }
+
+            Section("Interactive Trackpad Test Track") {
+                ScrollView(.horizontal, showsIndicators: true) {
+                    HStack(spacing: max(4, settings.windowGap)) {
+                        ForEach(1...8, id: \.self) { index in
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(Color.accentColor.opacity(0.14))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .stroke(Color.accentColor.opacity(0.35), lineWidth: 1)
+                                )
+                                .overlay(
+                                    Text("App \(index)")
+                                        .font(.caption.weight(.semibold))
+                                )
+                                .frame(width: 84, height: 52)
                         }
                     }
+                    .padding(8)
+                }
+                .frame(height: 74)
+                .background(Color.settingsWell, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
 
-                    Divider()
+            Section("Deceleration & Friction") {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("Scroll Deceleration")
+                        Spacer()
+                        Text(String(format: "%.3f", settings.scrollDeceleration))
+                            .font(.body.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    Slider(value: $settings.scrollDeceleration, in: 0.88...0.995, step: 0.005)
+                }
 
-                    Toggle(isOn: $settings.smoothScrollingEnabled) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Smooth Scrolling")
-                                .font(.body)
-                                .fontWeight(.medium)
-                            Text("Gradual movement between positions; not necessarily momentum-based (mouse wheel notches, focus steps & programmatic jumps).")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("Scroll Sensitivity")
+                        Spacer()
+                        Text(String(format: "%.2f×", settings.scrollSensitivity))
+                            .font(.body.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    Slider(value: $settings.scrollSensitivity, in: 0.5...2.5, step: 0.1)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("Animation Duration")
+                        Spacer()
+                        Text(String(format: "%.2fs", settings.animationDuration))
+                            .font(.body.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    Slider(value: $settings.animationDuration, in: 0.08...0.45, step: 0.02)
+                }
+            }
+
+            Section("Inertial, Momentum & Kinetic") {
+                Toggle("Inertial Scrolling", isOn: $settings.inertialScrolling)
+                    .toggleStyle(.checkbox)
+                Toggle("Momentum Coasting", isOn: $settings.momentumScrolling)
+                    .toggleStyle(.checkbox)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("Momentum Multiplier")
+                        Spacer()
+                        Text(String(format: "%.2f×", settings.momentumMultiplier))
+                            .font(.body.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    Slider(value: $settings.momentumMultiplier, in: 0.5...2.5, step: 0.1)
+                }
+
+                Picker("Kinetic Scrolling Profile", selection: $settings.kineticScrollingProfile) {
+                    ForEach(KineticScrollingProfile.allCases, id: \.self) { profile in
+                        Text(profile.rawValue).tag(profile)
                     }
                 }
-                .padding(16)
-                .background(settingsCardBackground)
-                
-                // Gestures & Snapping Options
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Gestures & Snapping")
-                        .font(.caption)
-                        .fontWeight(.semibold)
-                        .foregroundColor(.secondary)
-                        .textCase(.uppercase)
-                    
-                    Toggle("Enable Smooth Transitions During Focus Change", isOn: $settings.enableTransitions)
-                    Toggle(isOn: $settings.freeformScroll) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Remain Where Left (Freeform Strip)")
-                                .font(.body)
-                            Text("Viewport remains exactly where you scroll it without auto-shifting, centering, or moving.")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
+                .pickerStyle(.segmented)
+
+                Toggle("Smooth Scrolling Enabled", isOn: $settings.smoothScrollingEnabled)
+                    .toggleStyle(.checkbox)
+            }
+
+            Section("Gestures & Snapping") {
+                Toggle("Enable Transitions", isOn: $settings.enableTransitions)
+                    .toggleStyle(.checkbox)
+                Toggle("Freeform Scroll (No Column Snapping)", isOn: $settings.freeformScroll)
+                    .toggleStyle(.checkbox)
+                if !settings.freeformScroll {
+                    Toggle("Snap to Nearest Column on Settle", isOn: $settings.snapToColumn)
+                        .toggleStyle(.checkbox)
+                }
+                Toggle("Freeze Coasting on Touch Release", isOn: $settings.freezeOnRelease)
+                    .toggleStyle(.checkbox)
+                Toggle("Trackpad Natural Scroll Direction", isOn: $settings.trackpadNaturalScroll)
+                    .toggleStyle(.checkbox)
+
+                Picker("Scroll Trigger Mode", selection: $settings.scrollTriggerMode) {
+                    ForEach(ScrollTriggerMode.allCases, id: \.self) { mode in
+                        Text(mode.rawValue).tag(mode)
                     }
-                    if !settings.freeformScroll {
-                        Toggle("Snap Viewport to Column on Gesture Lift", isOn: $settings.snapToColumn)
-                    }
-                    Toggle(isOn: $settings.freezeOnRelease) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Stop Exactly Where Fingers Lift")
-                                .font(.body)
-                            Text("Locks the strip at the exact offset where your gesture ends — no inertia, fling, or snap. It stays put until you swipe again.")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                    Toggle("Natural Scrolling Direction", isOn: $settings.trackpadNaturalScroll)
-                    
-                    Divider()
-                    
-                    Picker("Scroll Trigger Mode", selection: $settings.scrollTriggerMode) {
-                        ForEach(ScrollTriggerMode.allCases, id: \.self) { mode in
-                            Text(mode.rawValue).tag(mode)
+                }
+                .pickerStyle(.menu)
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    // MARK: - Visuals & HUD
+
+    private var appearancePane: some View {
+        Form {
+            Section("HUD Instrument & Focus") {
+                Toggle("Show Minimap HUD", isOn: $settings.showMinimapHUD)
+                    .toggleStyle(.checkbox)
+
+                if settings.showMinimapHUD {
+                    Picker("HUD Instrument Style", selection: $settings.hudStyle) {
+                        ForEach(MinimapHUDStyle.allCases, id: \.self) { style in
+                            Text(style.rawValue).tag(style)
                         }
                     }
                     .pickerStyle(.menu)
-                }
-                .padding(16)
-                .background(settingsCardBackground)
-            }
-            .padding(.vertical, 8)
-        }
-    }
-    
-    // MARK: - 4. Visuals & Overlays Tab
-    
-    private var visualsTab: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(spacing: 16) {
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("HUD & Focus Highlights")
+
+                    Text(settings.hudStyle.subtitle)
                         .font(.caption)
-                        .fontWeight(.semibold)
-                        .foregroundColor(.secondary)
-                        .textCase(.uppercase)
-                    
-                    Toggle(isOn: $settings.showMinimapHUD) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Floating Strip Minimap HUD")
-                                .font(.body)
-                            Text("Shows translucent overview of offscreen windows during scroll.")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
+                        .foregroundStyle(.secondary)
+
+                    Toggle("Keep HUD Always Visible", isOn: $settings.hudAlwaysVisible)
+                        .toggleStyle(.checkbox)
+                }
+
+                Toggle("Show Active Window Focus Border", isOn: $settings.showFocusBorder)
+                    .toggleStyle(.checkbox)
+                Toggle("Dim Unfocused Windows", isOn: $settings.dimUnfocusedWindows)
+                    .toggleStyle(.checkbox)
+            }
+
+            Section("Pointer & Window Behavior") {
+                Toggle("Drag Window Titlebar to Reorder Strip", isOn: $settings.dragToReorder)
+                    .toggleStyle(.checkbox)
+                Toggle("Warp Mouse to Focused Window", isOn: $settings.mouseFollowsFocus)
+                    .toggleStyle(.checkbox)
+                Toggle("Focus Follows Mouse", isOn: $settings.focusFollowsMouse)
+                    .toggleStyle(.checkbox)
+                Toggle("Float Small Utility Windows Automatically", isOn: $settings.floatSmallWindows)
+                    .toggleStyle(.checkbox)
+            }
+
+            Section("Endless Loop & Audio") {
+                Toggle("Endless Loop Mode", isOn: $settings.loopMode)
+                    .toggleStyle(.checkbox)
+                Toggle("Loop Seam Audio Cue", isOn: $settings.loopSeamSoundEnabled)
+                    .toggleStyle(.checkbox)
+                Toggle("HUD Tactile Sound Effects", isOn: $settings.hudSoundEnabled)
+                    .toggleStyle(.checkbox)
+
+                if settings.hudSoundEnabled {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("HUD Sound Volume")
+                            Spacer()
+                            Text("\(Int(settings.hudSoundVolume * 100))%")
+                                .font(.body.monospacedDigit())
+                                .foregroundStyle(.secondary)
                         }
+                        Slider(value: $settings.hudSoundVolume, in: 0.05...1.0, step: 0.05)
                     }
-                    
-                    if settings.showMinimapHUD {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("HUD Instrument Style")
-                                .font(.body)
-                                .fontWeight(.medium)
-                            
-                            Picker("", selection: $settings.hudStyle) {
-                                ForEach(MinimapHUDStyle.allCases, id: \.self) { style in
-                                    Text(style.displayName).tag(style)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    // MARK: - Shortcuts
+
+    private var shortcutsPane: some View {
+        let bindings = settings.shortcutBindings.filter { binding in
+            guard !shortcutFilter.isEmpty else { return true }
+            let q = shortcutFilter.lowercased()
+            return binding.action.rawValue.lowercased().contains(q)
+                || ShortcutCatalog.group(for: binding.action).rawValue.lowercased().contains(q)
+                || binding.chords.contains { $0.displayString.lowercased().contains(q) }
+        }
+        let grouped: [(category: ShortcutGroupID, items: [ShortcutBinding])] = ShortcutGroupID.allCases.compactMap { category in
+            let items = bindings.filter { ShortcutCatalog.group(for: $0.action) == category }
+            return items.isEmpty ? nil : (category: category, items: items)
+        }
+
+        return Form {
+            Section {
+                Toggle(isOn: $settings.useLegacyOptionShortcuts) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Enable Legacy Option+Arrow Shortcuts")
+                        Text("Register classic Option-based navigation alongside Control+Option+Command bindings.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .toggleStyle(.checkbox)
+
+                TextField("Filter shortcuts...", text: $shortcutFilter)
+                    .textFieldStyle(.roundedBorder)
+            }
+
+            ForEach(grouped, id: \.category) { group in
+                Section(group.category.rawValue) {
+                    ForEach(group.items) { binding in
+                        HStack {
+                            Text(binding.action.rawValue)
+                            Spacer()
+                            if binding.chords.isEmpty {
+                                Text("Unbound")
+                                    .font(.caption)
+                                    .foregroundStyle(.tertiary)
+                            } else {
+                                HStack(spacing: 4) {
+                                    ForEach(binding.chords, id: \.self) { chord in
+                                        KeyCap(chord.displayString)
+                                    }
                                 }
                             }
-                            .pickerStyle(.menu)
-                            
-                            Text(settings.hudStyle.subtitle)
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                        .padding(.leading, 8)
-                        
-                        Toggle("Keep HUD Always Visible", isOn: $settings.hudAlwaysVisible)
-                            .padding(.leading, 8)
-                    }
-                    
-                    Divider()
-                    
-                    Toggle(isOn: $settings.showFocusBorder) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Active Window Focus Border")
-                                .font(.body)
-                            Text("Draws an accented highlight border around the focused window.")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                    
-                    Divider()
-                    
-                    Toggle(isOn: $settings.dimUnfocusedWindows) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Dim Inactive Windows")
-                                .font(.body)
-                            Text("Gently dims background windows to focus attention on active task.")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                    
-                    Divider()
-                    
-                    Toggle(isOn: $settings.dragToReorder) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Drag Titlebar to Reorder Columns")
-                                .font(.body)
-                            Text("Rearrange windows along the strip by dragging them with mouse.")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                    
-                    Divider()
-                    
-                    Toggle("Mouse Follows Focus", isOn: $settings.mouseFollowsFocus)
-                    Toggle("Focus Follows Mouse Hover", isOn: $settings.focusFollowsMouse)
-                    Toggle("Float Small Windows (< 500pt dialogs & utilities)", isOn: $settings.floatSmallWindows)
-                }
-                .padding(16)
-                .background(settingsCardBackground)
-                
-                // Endless Loop Mode & Audio Card
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack {
-                        Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
-                            .font(.title3)
-                            .foregroundColor(.accentColor)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Endless Loop Mode & Audio")
-                                .font(.headline)
-                            Text("Wrap strip seamlessly into a continuous loop and tune audio cues.")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                        Spacer()
-                    }
-                    
-                    Toggle(isOn: $settings.loopMode) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Endless Loop Mode (Continuous Wrap)")
-                                .font(.body)
-                                .fontWeight(.medium)
-                            Text("Desktop strip wraps around continuously so the last window connects back to the first.")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                    .toggleStyle(.switch)
-                    
-                    Divider()
-                    
-                    Toggle(isOn: $settings.loopSeamSoundEnabled) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Loop Seam Lap Sound")
-                                .font(.body)
-                            Text("Plays a subtle wooden mechanical tick when completing a full strip loop.")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                    
-                    Toggle(isOn: $settings.hudSoundEnabled) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Tactile HUD Sound Effects")
-                                .font(.body)
-                            Text("Audio clicks and feedback when snapping windows and scrolling.")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                    
-                    if settings.hudSoundEnabled {
-                        HStack {
-                            Text("Feedback Volume")
-                                .font(.body)
-                            Spacer()
-                            Slider(value: $settings.hudSoundVolume, in: 0.05...1.0)
-                                .frame(width: 140)
-                            Text("\(Int(settings.hudSoundVolume * 100))%")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                                .frame(width: 36, alignment: .trailing)
                         }
                     }
                 }
-                .padding(16)
-                .background(settingsCardBackground)
             }
-            .padding(.vertical, 8)
         }
+        .formStyle(.grouped)
     }
-    
-    // MARK: - 5. Shortcuts Tab
-    
-    private var shortcutsTab: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(spacing: 16) {
-                VStack(alignment: .leading, spacing: 12) {
-                    Toggle("Enable Legacy Option (⌥) Shortcut Fallbacks", isOn: Binding(
-                        get: { settings.useLegacyOptionShortcuts },
-                        set: { newVal in
-                            settings.useLegacyOptionShortcuts = newVal
-                            ShortcutManager.shared.registerDefaultShortcuts()
-                        }
-                    ))
-                }
-                .padding(16)
-                .background(settingsCardBackground)
-                
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("Keyboard Navigation & Chords")
-                        .font(.caption)
-                        .fontWeight(.semibold)
-                        .foregroundColor(.secondary)
-                        .textCase(.uppercase)
-                    
-                    shortcutRow("Focus Next Window", "⌃⌥ + L  /  ⌃⌥ + →")
-                    shortcutRow("Focus Previous Window", "⌃⌥ + H  /  ⌃⌥ + ←")
-                    shortcutRow("Focus Window Above", "⌃⌥ + K  /  ⌃⌥ + ↑")
-                    shortcutRow("Focus Window Down", "⌃⌥ + J  /  ⌃⌥ + ↓")
-                    shortcutRow("Move Column Left", "⌃⌥⇧ + H  /  ⌃⌥⇧ + ←")
-                    shortcutRow("Move Column Right", "⌃⌥⇧ + L  /  ⌃⌥⇧ + →")
-                    shortcutRow("Full Width Column (Toggle)", "⌃⌥ + Return  or  ⌃⌥ + F")
-                    shortcutRow("Close Active Window", "⌃⌥ + W")
-                    shortcutRow("Cycle Windows / Tabs", "⌃⌥ + Tab")
-                    shortcutRow("Cycle Backward", "⌃⌥⇧ + Tab")
-                    shortcutRow("First / Last Window on Strip", "⌃⌥⌘ + ← / →")
-                    shortcutRow("Cycle Width (25/33/50/66/75%)", "⌃⌥ + R (Fwd)  |  ⌃⌥⇧ + R (Back)")
-                    shortcutRow("Nudge Width Narrower / Wider", "⌃⌥ + -  /  ⌃⌥ + =")
-                    shortcutRow("Stack Window Taller / Shorter", "⌃⌥⇧ + =  /  ⌃⌥⇧ + -")
-                    shortcutRow("Equalize Stack Heights", "⌃⌥ + 0")
-                    shortcutRow("Center Active Column on Screen", "⌃⌥ + C")
-                    shortcutRow("Pull/Stack into Column Left/Right", "⌃⌥ + [  /  ⌃⌥ + ]")
-                    shortcutRow("Pop / Unstack Window", "⌃⌥⇧ + [  /  ⌃⌥⇧ + ]")
-                    shortcutRow("Tab Windows of Same App Together", "⌃⌥ + T")
-                    shortcutRow("Tab All Same-App Windows", "⌃⌥⌘ + T")
-                    shortcutRow("Next / Previous Tab in Column", "⌃⌥⌘ + ]  /  ⌃⌥⌘ + [")
-                    shortcutRow("New Tab in Current Group", "⌃⌥⌘ + N")
-                    shortcutRow("Close Active Tab", "⌃⌥⇧ + W")
-                    shortcutRow("Detach Active Tab from Group", "⌃⌥⌘ + D")
-                    shortcutRow("Ungroup All Tabs in Column", "⌃⌥⇧ + U")
-                    shortcutRow("Keep Tab Bar Visible (Pin)", "⌃⌥⇧ + P")
-                    shortcutRow("Toggle Stack vs. Tabbed Column", "⌃⌥⇧ + T")
-                    shortcutRow("Strip Overview & Drag-Adjust", "⌃⌥ + O  or  ⌥ + O")
-                    shortcutRow("Float / Unfloat Active Window", "⌃⌥⇧ + F")
-                    shortcutRow("Send Window to Next Display", "⌃⌥ + N")
-                    shortcutRow("Direct Focus Display 1 / 2 / 3", "⌃⌥⌘ + 1 / 2 / 3")
-                    shortcutRow("Throw Window to Left / Right Space", "⌃⌥⇧ + ← / →")
-                    shortcutRow("Force Re-evaluate & Refresh Windows", "⌃⌥ + Z")
-                    shortcutRow("Relaunch Iume Daemon", "⌃⌥⇧ + Z")
-                    shortcutRow("Toggle Zero Gap (Flush Edges)", "⌃⌥ + G")
-                    shortcutRow("Open Settings Window", "⌃⌥ + ,")
-                    shortcutRow("Stop & Restore Windows", "⌃⌥ + Q  or  ⌃⌥⇧ + S")
-                }
-                .padding(16)
-                .background(settingsCardBackground)
-            }
-            .padding(.vertical, 8)
-        }
-    }
-    
-    private func shortcutRow(_ label: String, _ shortcut: String) -> some View {
-        HStack {
-            Text(label)
-                .font(.body)
-            Spacer()
-            Text(shortcut)
-                .font(.system(.caption, design: .monospaced))
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(Color.secondary.opacity(0.12))
-                .cornerRadius(5)
-        }
-    }
-    
-    // MARK: - 6. Rules Tab
-    
-    private var rulesTab: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(spacing: 16) {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Excluded Floating Applications")
-                        .font(.caption)
-                        .fontWeight(.semibold)
-                        .foregroundColor(.secondary)
-                        .textCase(.uppercase)
-                    
-                    Text("These applications float freely above the strip and are not managed:")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                    
-                    List {
-                        ForEach(settings.excludedBundleIdentifiers, id: \.self) { bundleId in
-                            HStack {
+
+    // MARK: - Rules
+
+    private var rulesPane: some View {
+        VStack(spacing: 0) {
+            List(selection: $selectedBundleID) {
+                Section("Excluded Applications (Floating / Ignored by Strip)") {
+                    if settings.excludedBundleIdentifiers.isEmpty {
+                        Text("No excluded bundle identifiers configured.")
+                            .foregroundStyle(.secondary)
+                            .font(.caption)
+                    } else {
+                        ForEach(settings.excludedBundleIdentifiers, id: \.self) { bundleID in
+                            HStack(spacing: 10) {
                                 Image(systemName: "app.dashed")
-                                    .foregroundColor(.secondary)
-                                Text(bundleId)
-                                    .font(.system(.caption, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                Text(bundleID)
+                                    .font(.body.monospaced())
+                                Spacer()
                             }
+                            .tag(bundleID)
                         }
                         .onDelete { indexSet in
                             settings.excludedBundleIdentifiers.remove(atOffsets: indexSet)
                         }
                     }
-                    .frame(height: 180)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
-                .padding(16)
-                .background(settingsCardBackground)
             }
-            .padding(.vertical, 8)
+            .listStyle(.inset(alternatesRowBackgrounds: true))
+
+            Divider()
+
+            HStack(spacing: 8) {
+                Button {
+                    pickApplicationBundle()
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .help("Choose an application to exclude")
+
+                Button {
+                    if let selected = selectedBundleID {
+                        settings.excludedBundleIdentifiers.removeAll { $0 == selected }
+                        selectedBundleID = nil
+                    }
+                } label: {
+                    Image(systemName: "minus")
+                }
+                .disabled(selectedBundleID == nil)
+                .help("Remove selected bundle identifier")
+
+                Button("Enter Bundle ID...") {
+                    manualBundleID = ""
+                    showAddBundleSheet = true
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Spacer()
+
+                Text("\(settings.excludedBundleIdentifiers.count) excluded")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(.bar)
+        }
+        .sheet(isPresented: $showAddBundleSheet) {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Exclude Bundle Identifier")
+                    .font(.headline)
+                TextField("e.g. com.apple.SystemProfiler", text: $manualBundleID)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 300)
+                HStack {
+                    Spacer()
+                    Button("Cancel") { showAddBundleSheet = false }
+                    Button("Add") {
+                        let trimmed = manualBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty && !settings.excludedBundleIdentifiers.contains(trimmed) {
+                            settings.excludedBundleIdentifiers.append(trimmed)
+                        }
+                        showAddBundleSheet = false
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(manualBundleID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .padding(20)
         }
     }
-    
-    // MARK: - 7. Diagnostics Tab
-    
-    private var diagnosticsTab: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(spacing: 16) {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Diagnostics & State")
-                        .font(.caption)
-                        .fontWeight(.semibold)
-                        .foregroundColor(.secondary)
-                        .textCase(.uppercase)
-                    
-                    HStack {
-                        Button("Export Full Diagnostic Dump") {
-                            let report = WorkspaceManager.shared.dumpAllWindows()
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(report, forType: .string)
-                        }
-                        .buttonStyle(.bordered)
-                        
-                        Spacer()
-                        
-                        Button("Repair Accessibility Permissions (tccutil reset)") {
-                            permissions.repairStaleTCCEntry()
-                        }
-                        .buttonStyle(.bordered)
+
+    // MARK: - Diagnostics
+
+    private var diagnosticsPane: some View {
+        Form {
+            Section("Diagnostic Report") {
+                HStack {
+                    Button {
+                        let dump = WorkspaceManager.shared.dumpAllWindows()
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(dump, forType: .string)
+                        diagnosticStatusMessage = "Diagnostic dump copied to clipboard."
+                    } label: {
+                        Label("Export Full Diagnostic Dump", systemImage: "doc.on.clipboard")
                     }
-                    
-                    Divider()
-                    
-                    Button("Reset All Settings to Factory Defaults", role: .destructive) {
-                        settings.resetToDefaults()
-                        WorkspaceManager.shared.reflowColumnsForGeometryChange()
-                        WorkspaceManager.shared.applyLayout(animated: true)
+                    .buttonStyle(.borderedProminent)
+
+                    if let msg = diagnosticStatusMessage {
+                        Text(msg)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
-                .padding(16)
-                .background(settingsCardBackground)
             }
-            .padding(.vertical, 8)
+
+            Section("Permissions & Recovery") {
+                Button {
+                    permissions.repairStaleTCCEntry()
+                    diagnosticStatusMessage = "Requested TCC accessibility reset."
+                } label: {
+                    Label("Repair Accessibility Permissions (tccutil reset)", systemImage: "wrench.and.screwdriver")
+                }
+                .buttonStyle(.bordered)
+            }
+
+            Section("Factory Reset") {
+                Button(role: .destructive) {
+                    showResetConfirmation = true
+                } label: {
+                    Label("Reset All Settings to Factory Defaults", systemImage: "arrow.counterclockwise")
+                }
+                .buttonStyle(.bordered)
+            }
+        }
+        .formStyle(.grouped)
+        .confirmationDialog(
+            "Reset all Iume settings to factory defaults?",
+            isPresented: $showResetConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("Reset All Settings", role: .destructive) {
+                settings.resetToFactoryDefaults()
+                diagnosticStatusMessage = "All settings reset to factory defaults."
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This restores spacing, physics, HUD style, shortcuts, and rules to their defaults.")
         }
     }
-    
-    // MARK: - Shared Helpers
-    
-    private var settingsCardBackground: some View {
-        RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .fill(Color(nsColor: .controlBackgroundColor).opacity(0.65))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(Color.secondary.opacity(0.12), lineWidth: 1)
-            )
-    }
-    
-    private func presetPill(_ title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .background(isSelected ? Color.accentColor : Color.secondary.opacity(0.12))
-                .foregroundColor(isSelected ? .white : .primary)
-                .clipShape(Capsule())
+
+    // MARK: - Helpers
+
+    private func pickApplicationBundle() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        if panel.runModal() == .OK, let url = panel.url,
+           let bundle = Bundle(url: url),
+           let id = bundle.bundleIdentifier,
+           !settings.excludedBundleIdentifiers.contains(id) {
+            settings.excludedBundleIdentifiers.append(id)
         }
-        .buttonStyle(.plain)
+    }
+
+    private func nearestPreset(_ value: Double, in presets: [Double]) -> Double {
+        presets.min(by: { abs($0 - value) < abs($1 - value) }) ?? value
+    }
+
+    private func centerModeDescription(_ mode: CenterMode) -> String {
+        switch mode {
+        case .never:
+            return "Focused columns only scroll into view when they cross screen edges."
+        case .onOverflow:
+            return "Centers the focused column whenever the strip is wider than the display."
+        case .always:
+            return "Always centers the active column in the middle of the display."
+        }
     }
 }
 
@@ -1406,45 +962,44 @@ struct LiveStripPreviewView: View {
     let edgeMargins: EdgeMargins
     let columnRatio: Double
     let centerMode: CenterMode
-    
+
     var body: some View {
         GeometryReader { geo in
             let w = geo.size.width
             let padL = max(0, min(16, CGFloat(edgeMargins.left) * 0.4))
             let padR = max(0, min(16, CGFloat(edgeMargins.right) * 0.4))
             let gap = max(0, min(18, CGFloat(windowGap) * 0.5))
-            let usable = w - padL - padR
-            let colW = max(30, floor((usable - gap) * CGFloat(columnRatio)))
-            
+            let usable = max(60, w - padL - padR)
+            let colW = max(32, floor((usable - gap) * CGFloat(columnRatio)))
+            let centerShift: CGFloat = (centerMode == .always || centerMode == .onOverflow)
+                ? max(0, (usable - colW) / 2 - padL) * 0.45
+                : 0
+
             ZStack(alignment: .leading) {
-                // Background display canvas
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(Color(nsColor: .windowBackgroundColor))
                     .overlay(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .stroke(Color.secondary.opacity(0.2), lineWidth: 1)
                     )
-                
+
                 HStack(spacing: gap) {
-                    // Window Column 1
                     previewWindowCard(title: "Code", color: Color.blue, isFocused: true)
                         .frame(width: colW)
-                    
-                    // Window Column 2
                     previewWindowCard(title: "Browser", color: Color.purple, isFocused: false)
                         .frame(width: colW)
-                    
-                    // Window Column 3 (Peeking)
                     previewWindowCard(title: "Terminal", color: Color.teal, isFocused: false)
                         .frame(width: colW)
                 }
+                .offset(x: centerShift)
                 .padding(.leading, padL)
                 .padding(.trailing, padR)
                 .padding(.vertical, 8)
+                .clipped()
             }
         }
     }
-    
+
     private func previewWindowCard(title: String, color: Color, isFocused: Bool) -> some View {
         RoundedRectangle(cornerRadius: 6, style: .continuous)
             .fill(color.opacity(isFocused ? 0.85 : 0.45))
@@ -1458,7 +1013,7 @@ struct LiveStripPreviewView: View {
                     }
                     .padding(.horizontal, 5)
                     .padding(.top, 4)
-                    
+
                     Spacer()
                     Text(title)
                         .font(.system(size: 9, weight: .bold))
@@ -1478,23 +1033,20 @@ struct LiveStripPreviewView: View {
 
 public struct SmoothScrollWheelView: View {
     @Binding var smoothness: Double
-    
+
     private var angleDegrees: Double {
         let clamped = min(max(smoothness, 0.05), 1.0)
-        // -135° to +135°
         return -135.0 + (clamped * 270.0)
     }
-    
+
     public init(smoothness: Binding<Double>) {
         self._smoothness = smoothness
     }
-    
+
     public var body: some View {
-        VStack(spacing: 14) {
+        VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 24) {
-                // Rotary Wheel
                 ZStack {
-                    // Outer Ring with vibrant glowing gradient
                     Circle()
                         .stroke(
                             AngularGradient(
@@ -1512,9 +1064,8 @@ public struct SmoothScrollWheelView: View {
                             lineWidth: 5
                         )
                         .frame(width: 90, height: 90)
-                        .shadow(color: Color.accentColor.opacity(0.35), radius: 7, x: 0, y: 0)
-                    
-                    // Dial tick notches
+                        .shadow(color: Color.accentColor.opacity(0.28), radius: 6, x: 0, y: 0)
+
                     ForEach(0..<13) { tick in
                         let tickAngle = -135.0 + (Double(tick) / 12.0) * 270.0
                         Rectangle()
@@ -1523,8 +1074,7 @@ public struct SmoothScrollWheelView: View {
                             .offset(y: -49)
                             .rotationEffect(.degrees(tickAngle))
                     }
-                    
-                    // Wheel Knob Base
+
                     Circle()
                         .fill(
                             RadialGradient(
@@ -1539,15 +1089,13 @@ public struct SmoothScrollWheelView: View {
                         )
                         .frame(width: 76, height: 76)
                         .shadow(color: Color.black.opacity(0.2), radius: 4, x: 0, y: 2)
-                    
-                    // Needle Pointer
+
                     Capsule()
                         .fill(Color.accentColor)
                         .frame(width: 3.5, height: 22)
                         .offset(y: -20)
                         .rotationEffect(.degrees(angleDegrees))
-                    
-                    // Center readout badge
+
                     VStack(spacing: 1) {
                         Text("\(Int(smoothness * 100))%")
                             .font(.system(size: 14, weight: .bold, design: .rounded))
@@ -1569,8 +1117,7 @@ public struct SmoothScrollWheelView: View {
                             let rad = atan2(dy, dx)
                             var deg = rad * 180.0 / .pi + 90.0
                             if deg < 0 { deg += 360.0 }
-                            
-                            // Map degrees from -135° to +135°
+
                             let normalized: Double
                             if deg >= 225 {
                                 normalized = (deg - 225) / 270.0
@@ -1582,64 +1129,70 @@ public struct SmoothScrollWheelView: View {
                             smoothness = min(max(normalized, 0.05), 1.0)
                         }
                 )
-                
-                // Explanatory Physics Readout
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(feelingTitle)
-                        .font(.system(size: 14, weight: .bold, design: .rounded))
-                        .foregroundColor(.primary)
-                    
+
+                VStack(alignment: .leading, spacing: 5) {
+                    Label(feelingTitle, systemImage: feelingSymbol)
+                        .font(.headline)
+
                     Text(feelingSubtext)
-                        .font(.system(size: 11))
-                        .foregroundColor(.secondary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    
+
                     HStack(spacing: 8) {
                         telemetryBadge(title: "Settle", val: "\(Int(max(60, 60 + smoothness * 220)))ms")
                         telemetryBadge(title: "Damping", val: String(format: "%.2f", max(0.82, 0.96 - smoothness * 0.10)))
-                        telemetryBadge(title: "VSYNC", val: "120Hz")
                     }
-                    .padding(.top, 4)
+                    .padding(.top, 2)
                 }
             }
-            
-            // Quick preset pills
-            HStack(spacing: 8) {
-                presetButton(title: "⚡️ Snappy (25%)", value: 0.25)
-                presetButton(title: "⚖️ Balanced (50%)", value: 0.50)
-                presetButton(title: "✨ Silky (75%)", value: 0.75)
-                presetButton(title: "🌊 Liquid (100%)", value: 1.0)
+
+            Picker("Smoothness Presets", selection: Binding(
+                get: { [0.25, 0.50, 0.75, 1.0].min(by: { abs($0 - smoothness) < abs($1 - smoothness) }) ?? 0.50 },
+                set: { newVal in
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
+                        smoothness = newVal
+                    }
+                }
+            )) {
+                Text("Snappy (25%)").tag(0.25)
+                Text("Balanced (50%)").tag(0.50)
+                Text("Silky (75%)").tag(0.75)
+                Text("Liquid (100%)").tag(1.0)
             }
+            .pickerStyle(.segmented)
+            .labelsHidden()
         }
     }
-    
+
     private func telemetryBadge(title: String, val: String) -> some View {
         HStack(spacing: 3) {
             Text(title + ":")
-                .font(.system(size: 9))
-                .foregroundColor(.secondary)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
             Text(val)
-                .font(.system(size: 9, weight: .bold, design: .monospaced))
-                .foregroundColor(.primary)
+                .font(.caption2.monospaced().bold())
+                .foregroundStyle(.primary)
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 2)
-        .background(Color.secondary.opacity(0.10))
-        .cornerRadius(4)
+        .background(Color.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
     }
-    
+
+    private var feelingSymbol: String {
+        if smoothness <= 0.30 { return "bolt.fill" }
+        if smoothness <= 0.60 { return "scalemass" }
+        if smoothness <= 0.85 { return "sparkles" }
+        return "water.waves"
+    }
+
     private var feelingTitle: String {
-        if smoothness <= 0.30 {
-            return "⚡️ Crisp & Instant Snap"
-        } else if smoothness <= 0.60 {
-            return "⚖️ Balanced Fluid Motion"
-        } else if smoothness <= 0.85 {
-            return "✨ Harmonic 120Hz Gliding"
-        } else {
-            return "🌊 Ultra Liquid ProMotion"
-        }
+        if smoothness <= 0.30 { return "Crisp & Instant Snap" }
+        if smoothness <= 0.60 { return "Balanced Fluid Motion" }
+        if smoothness <= 0.85 { return "Harmonic Gliding" }
+        return "Ultra Liquid Motion"
     }
-    
+
     private var feelingSubtext: String {
         if smoothness <= 0.30 {
             return "Crisp wheel snap with minimal coasting; the strip stops immediately when fingers lift."
@@ -1648,25 +1201,7 @@ public struct SmoothScrollWheelView: View {
         } else if smoothness <= 0.85 {
             return "Harmonic wheel and settle interpolation with cushioned, jitter-free coasting."
         } else {
-            return "Maximum inertial coasting with buttery elastic boundary resistance."
+            return "Maximum inertial coasting with elastic boundary resistance."
         }
-    }
-    
-    private func presetButton(title: String, value: Double) -> some View {
-        let isSelected = abs(smoothness - value) < 0.12
-        return Button(action: {
-            withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
-                smoothness = value
-            }
-        }) {
-            Text(title)
-                .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(isSelected ? Color.accentColor : Color.secondary.opacity(0.12))
-                .foregroundColor(isSelected ? .white : .primary)
-                .clipShape(Capsule())
-        }
-        .buttonStyle(.plain)
     }
 }

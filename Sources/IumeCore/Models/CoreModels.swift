@@ -387,6 +387,8 @@ public struct WindowColumn: Identifiable, Equatable, Sendable, Codable {
     public var lockedWindowIds: Set<WindowId>
     /// Custom user-renamed titles for tabs in this column.
     public var customTabTitles: [WindowId: String]
+    /// Custom per-tab accent color hex codes (e.g. "#FF5733").
+    public var customTabColors: [WindowId: String] = [:]
     
     public init(
         id: UUID = UUID(),
@@ -402,7 +404,8 @@ public struct WindowColumn: Identifiable, Equatable, Sendable, Codable {
         customColorHex: String? = nil,
         isCollapsed: Bool = false,
         lockedWindowIds: Set<WindowId> = [],
-        customTabTitles: [WindowId: String] = [:]
+        customTabTitles: [WindowId: String] = [:],
+        customTabColors: [WindowId: String] = [:]
     ) {
         self.id = id
         self.windowIds = windowIds
@@ -418,6 +421,7 @@ public struct WindowColumn: Identifiable, Equatable, Sendable, Codable {
         self.isCollapsed = isCollapsed
         self.lockedWindowIds = lockedWindowIds
         self.customTabTitles = customTabTitles
+        self.customTabColors = customTabColors
     }
     
     // MARK: - Tab Group Helpers
@@ -453,6 +457,7 @@ public struct WindowColumn: Identifiable, Equatable, Sendable, Codable {
         windowIds.remove(at: index)
         lockedWindowIds.remove(windowId)
         customTabTitles.removeValue(forKey: windowId)
+        customTabColors.removeValue(forKey: windowId)
         return true
     }
     
@@ -506,6 +511,24 @@ public struct WindowColumn: Identifiable, Equatable, Sendable, Codable {
         }
     }
     
+    /// Retrieves the per-tab custom color hex for a window, or nil if none is set.
+    /// Group-level color remains on `customColorHex`.
+    public func effectiveColorHex(for windowId: WindowId) -> String? {
+        if let custom = customTabColors[windowId], !custom.trimmingCharacters(in: .whitespaces).isEmpty {
+            return custom
+        }
+        return nil
+    }
+    
+    /// Sets or removes a per-tab custom color hex for a tab.
+    public mutating func setCustomColor(_ hex: String?, for windowId: WindowId) {
+        if let hex = hex?.trimmingCharacters(in: .whitespaces), !hex.isEmpty {
+            customTabColors[windowId] = hex
+        } else {
+            customTabColors.removeValue(forKey: windowId)
+        }
+    }
+    
     /// Returns true if the tab is protected against accidental closure.
     public func isLocked(_ windowId: WindowId) -> Bool {
         lockedWindowIds.contains(windowId)
@@ -534,6 +557,11 @@ public struct WindowColumn: Identifiable, Equatable, Sendable, Codable {
             }
         }
         windowIds = retained
+        for id in removed {
+            lockedWindowIds.remove(id)
+            customTabTitles.removeValue(forKey: id)
+            customTabColors.removeValue(forKey: id)
+        }
         if let newActiveIdx = windowIds.firstIndex(of: windowId) {
             activeWindowIndex = newActiveIdx
         } else {
@@ -557,6 +585,11 @@ public struct WindowColumn: Identifiable, Equatable, Sendable, Codable {
             }
         }
         windowIds = retained
+        for id in removed {
+            lockedWindowIds.remove(id)
+            customTabTitles.removeValue(forKey: id)
+            customTabColors.removeValue(forKey: id)
+        }
         if let newActiveIdx = windowIds.firstIndex(of: windowId) {
             activeWindowIndex = newActiveIdx
         } else {
@@ -653,6 +686,7 @@ public struct SavedColumn: Codable, Sendable, Equatable {
     public var isCollapsed: Bool?
     public var lockedWindowIndices: [Int]?
     public var customTabTitlesBySignature: [String: String]?
+    public var customTabColorsBySignature: [String: String]?
     
     public init(
         width: CGFloat,
@@ -664,7 +698,8 @@ public struct SavedColumn: Codable, Sendable, Equatable {
         customColorHex: String? = nil,
         isCollapsed: Bool? = nil,
         lockedWindowIndices: [Int]? = nil,
-        customTabTitlesBySignature: [String: String]? = nil
+        customTabTitlesBySignature: [String: String]? = nil,
+        customTabColorsBySignature: [String: String]? = nil
     ) {
         self.width = width
         self.windowSignatures = windowSignatures
@@ -676,6 +711,7 @@ public struct SavedColumn: Codable, Sendable, Equatable {
         self.isCollapsed = isCollapsed
         self.lockedWindowIndices = lockedWindowIndices
         self.customTabTitlesBySignature = customTabTitlesBySignature
+        self.customTabColorsBySignature = customTabColorsBySignature
     }
 }
 

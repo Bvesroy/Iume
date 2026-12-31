@@ -175,31 +175,28 @@ public final class MacSetupChecker: ObservableObject {
         
         // 8. Trackpad Horizontal Desktop Swipe Conflict
         // Must read -currentHost + global trackpad domain; Magic Trackpad uses different domain (§20 #5)
-        func readSwipeGesture(_ key: String) -> Int {
-            // Try -currentHost first (per-host), then global, then app domain
-            if let hostRef = CFPreferencesCopyValue(key as CFString, "com.apple.AppleMultitouchTrackpad" as CFString, kCFPreferencesCurrentHost as CFString, kCFPreferencesAnyUser as CFString) as? NSNumber {
-                return hostRef.intValue
-            }
-            if let globalRef = CFPreferencesCopyValue(key as CFString, "com.apple.trackpad.threeFingerHorizSwipeGesture" as CFString, kCFPreferencesAnyHost as CFString, kCFPreferencesAnyUser as CFString) as? NSNumber {
-                return globalRef.intValue
-            }
-            // Fallback to standard app domain reads (also check com.apple.trackpad.* keys)
+        func readSwipeGesture(_ key: String) -> Int? {
             for domain in ["com.apple.AppleMultitouchTrackpad", "com.apple.driver.AppleBluetoothMultitouch.trackpad", "com.apple.trackpad"] as [CFString] {
-                if let ref = CFPreferencesCopyAppValue(key as CFString, domain) as? NSNumber {
-                    // Return if non-default; otherwise continue to find host override
-                    if ref.intValue != 0 { return ref.intValue }
+                if let hostRef = CFPreferencesCopyValue(key as CFString, domain, kCFPreferencesCurrentUser, kCFPreferencesCurrentHost) as? NSNumber {
+                    return hostRef.intValue
+                }
+                if let anyHostRef = CFPreferencesCopyValue(key as CFString, domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost) as? NSNumber {
+                    return anyHostRef.intValue
+                }
+                if let appRef = CFPreferencesCopyAppValue(key as CFString, domain) as? NSNumber {
+                    return appRef.intValue
                 }
             }
-            return 0
+            return nil
         }
-        // Check both 3 and 4 finger keys across domains; also check short-form keys in com.apple.trackpad
+        // Check both 3 and 4 finger keys across domains; default to 2 only when unset
         let threeFingerSwipe = readSwipeGesture("TrackpadThreeFingerHorizSwipeGesture")
-        let threeFingerShort = readSwipeGesture("threeFingerHorizSwipeGesture")
+            ?? readSwipeGesture("threeFingerHorizSwipeGesture")
+            ?? 0
         let fourFingerSwipe = readSwipeGesture("TrackpadFourFingerHorizSwipeGesture")
-        let fourFingerShort = readSwipeGesture("fourFingerHorizSwipeGesture")
-        let effectiveThree = threeFingerSwipe != 0 ? threeFingerSwipe : threeFingerShort
-        let effectiveFour = fourFingerSwipe != 0 ? fourFingerSwipe : (fourFingerShort != 0 ? fourFingerShort : 2)
-        let swipeConflict = (effectiveThree == 2 || effectiveFour == 2)
+            ?? readSwipeGesture("fourFingerHorizSwipeGesture")
+            ?? 2
+        let swipeConflict = (threeFingerSwipe == 2 || fourFingerSwipe == 2)
         items.append(SetupCheckItem(
             id: "trackpad_swipe_conflict",
             title: "Trackpad Desktop Swipe Conflict",

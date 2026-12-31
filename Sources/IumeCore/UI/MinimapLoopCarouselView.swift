@@ -66,6 +66,19 @@ public enum LoopCarouselGeometry {
         return raw < half ? raw : raw - count
     }
 
+    /// Signed distance in column slots from a continuous center on the drum, wrapped the short way round.
+    public nonisolated static func signedOffset(index: Double, center: Double, count: Int) -> Double {
+        guard count > 1 else { return 0 }
+        let c = Double(count)
+        var raw = (index - center).truncatingRemainder(dividingBy: c)
+        if raw < 0 { raw += c }
+        let half = c / 2.0
+        if count % 2 == 0 {
+            return raw <= half ? raw : raw - c
+        }
+        return raw < half ? raw : raw - c
+    }
+
     /// Angle (degrees) of a column around the drum.
     public nonisolated static func angle(index: Int, focusedIndex: Int, count: Int) -> Double {
         Double(signedOffset(index: index, focusedIndex: focusedIndex, count: count)) * spacingDegrees
@@ -75,14 +88,17 @@ public enum LoopCarouselGeometry {
     public nonisolated static func cards(
         count: Int,
         focusedIndex: Int,
-        panelWidth: CGFloat = panelWidth
+        panelWidth: CGFloat = panelWidth,
+        continuousIndex: Double? = nil
     ) -> [LoopCarouselCard] {
         guard count > 0 else { return [] }
         let radius = radius(forPanelWidth: panelWidth)
         let frontDepth = cameraDistance - radius
+        let center = continuousIndex ?? Double(focusedIndex)
 
         let cards: [LoopCarouselCard] = (0..<count).map { index in
-            let angle = angle(index: index, focusedIndex: focusedIndex, count: count)
+            let offset = signedOffset(index: Double(index), center: center, count: count)
+            let angle = offset * spacingDegrees
             let theta = angle * .pi / 180
             let z = radius * CGFloat(cos(theta))
             let scale = max(0.55, min(1.35, frontDepth / max(1, cameraDistance - z)))
@@ -194,11 +210,37 @@ public struct MinimapLoopCarouselView: View {
 
     private var isLooping: Bool { SettingsStore.shared.loopMode }
 
+    private func continuousCenterIndex(for st: MinimapState) -> Double {
+        let count = st.columns.count
+        guard count > 1 else { return Double(st.focusedIndex) }
+        let geometries = st.columnGeometries
+        let centerOffset = st.viewportOffset + st.visibleWidth * 0.5
+        let ratio = Double(centerOffset / max(1, st.totalStripWidth))
+        if geometries.count == count {
+            let wrappedRatio = ratio - floor(ratio)
+            for i in 0..<(count - 1) {
+                let a = geometries[i].centerRatio
+                let b = geometries[i + 1].centerRatio
+                if wrappedRatio >= a && wrappedRatio <= b {
+                    let span = max(0.0001, b - a)
+                    return Double(i) + (wrappedRatio - a) / span
+                }
+            }
+            if wrappedRatio < geometries[0].centerRatio {
+                return 0
+            }
+            return Double(count - 1)
+        }
+        return Double(st.focusedIndex)
+    }
+
     public var body: some View {
         let st = controller.state
+        let continuousCenter = continuousCenterIndex(for: st)
         let cards = LoopCarouselGeometry.cards(
             count: st.columns.count,
-            focusedIndex: st.focusedIndex
+            focusedIndex: st.focusedIndex,
+            continuousIndex: continuousCenter
         )
 
         ZStack {
@@ -220,6 +262,8 @@ public struct MinimapLoopCarouselView: View {
         .opacity(isIdle ? 0.92 : 1)
         .animation(.easeOut(duration: 0.22), value: isIdle)
         .animation(.spring(response: 0.30, dampingFraction: 0.82), value: st.focusedIndex)
+        .animation(.interactiveSpring(response: 0.20, dampingFraction: 0.86), value: st.viewportOffset)
+        .animation(.easeOut(duration: 0.14), value: hoveredIndex)
         .contentShape(Rectangle())
     }
 
@@ -436,10 +480,24 @@ public struct MinimapLoopCarouselView: View {
                     .tracking(0.6)
                     .foregroundStyle(Color.accentColor)
             } else {
-                Text("DRAG TO SPIN")
-                    .font(.system(size: 7, weight: .semibold))
-                    .tracking(1.1)
-                    .foregroundStyle(.white.opacity(0.22))
+                let targetIdx = hoveredIndex ?? state.focusedIndex
+                if state.columns.indices.contains(targetIdx) {
+                    HUDColumnActionBar(
+                        index: targetIdx,
+                        totalCount: state.columns.count,
+                        title: state.columns[targetIdx].appName,
+                        onFocus: { controller.selectColumn(targetIdx) },
+                        onShiftLeft: { controller.shiftColumnLeft(at: targetIdx) },
+                        onShiftRight: { controller.shiftColumnRight(at: targetIdx) },
+                        onMinimize: { controller.minimizeColumn(at: targetIdx) },
+                        onClose: { controller.closeColumn(at: targetIdx) }
+                    )
+                } else {
+                    Text("DRAG TO SPIN")
+                        .font(.system(size: 7, weight: .semibold))
+                        .tracking(1.1)
+                        .foregroundStyle(.white.opacity(0.22))
+                }
             }
         }
         .padding(.horizontal, 22)

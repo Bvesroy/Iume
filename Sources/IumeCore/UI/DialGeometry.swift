@@ -195,9 +195,35 @@ public enum DialGeometry {
     /// The dial uses *strip space* rather than *track space* so the viewport gates line up exactly
     /// with the column arcs underneath them — you can read which columns are on screen directly.
     public static func viewportRange(offset: CGFloat, visibleWidth: CGFloat, totalStripWidth: CGFloat) -> (start: Double, end: Double) {
-        guard totalStripWidth > 0 else { return (0, 1) }
+        guard totalStripWidth > 0, !totalStripWidth.isNaN, !offset.isNaN, !visibleWidth.isNaN else {
+            return (0, 1)
+        }
         let visibleRatio = min(1.0, max(0, Double(visibleWidth / totalStripWidth)))
         let startRatio = min(max(0, Double(offset / totalStripWidth)), 1 - visibleRatio)
+        return (startRatio, startRatio + visibleRatio)
+    }
+
+    /// Loop-aware variant of ``viewportRange(offset:visibleWidth:totalStripWidth:)``.
+    ///
+    /// When `isLoop` is `false`, this preserves the exact clamping behavior of the standard linear
+    /// strip. When `isLoop` is `true`, negative or wrapped offsets are normalized modulo
+    /// `totalStripWidth` into `0..<1` so endless-loop scrolling never pins at the strip edges.
+    public static func viewportRange(
+        offset: CGFloat,
+        visibleWidth: CGFloat,
+        totalStripWidth: CGFloat,
+        isLoop: Bool
+    ) -> (start: Double, end: Double) {
+        guard isLoop else {
+            return viewportRange(offset: offset, visibleWidth: visibleWidth, totalStripWidth: totalStripWidth)
+        }
+        guard totalStripWidth > 0, !totalStripWidth.isNaN, !offset.isNaN, !visibleWidth.isNaN else {
+            return (0, 1)
+        }
+        let visibleRatio = min(1.0, max(0, Double(visibleWidth / totalStripWidth)))
+        var wrapped = offset.truncatingRemainder(dividingBy: totalStripWidth)
+        if wrapped < 0 { wrapped += totalStripWidth }
+        let startRatio = Double(wrapped / totalStripWidth)
         return (startRatio, startRatio + visibleRatio)
     }
 

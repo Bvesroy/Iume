@@ -32,6 +32,7 @@ public final class InteractionManager: ObservableObject {
     public init() {
         SettingsStore.shared.$focusFollowsMouse
             .removeDuplicates()
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] enabled in
                 if enabled {
                     self?.startFocusFollowsMouseMonitoringIfNeeded()
@@ -129,10 +130,11 @@ public final class InteractionManager: ObservableObject {
         cursorScreenX: CGFloat,
         columnMidpointsScreenX: [CGFloat]
     ) -> Int? {
-        guard isDragToReorderEnabled, !columnMidpointsScreenX.isEmpty else { return nil }
+        guard isDragToReorderEnabled, cursorScreenX.isFinite, !columnMidpointsScreenX.isEmpty else { return nil }
         var bestIndex = 0
         var minDistance = CGFloat.greatestFiniteMagnitude
         for (idx, midX) in columnMidpointsScreenX.enumerated() {
+            guard midX.isFinite else { continue }
             let dist = abs(cursorScreenX - midX)
             if dist < minDistance {
                 minDistance = dist
@@ -140,5 +142,41 @@ public final class InteractionManager: ObservableObject {
             }
         }
         return bestIndex
+    }
+
+    /// Evaluates whether dragging a window over `targetFrame` represents a deliberate
+    /// drag-to-group gesture rather than incidental overlap during normal window movement or reordering.
+    ///
+    /// Requires `isCrossAppAllowed` to be `true`, valid non-empty frames, and either:
+    /// - `cursorPoint` is inside `targetFrame`, or
+    /// - the intersection area is at least `minimumOverlapFraction` (default 35%) of the smaller frame's area.
+    public func shouldTriggerDragToGroup(
+        draggedFrame: CGRect,
+        targetFrame: CGRect,
+        cursorPoint: CGPoint? = nil,
+        isCrossAppAllowed: Bool,
+        minimumOverlapFraction: CGFloat = 0.35
+    ) -> Bool {
+        guard isCrossAppAllowed,
+              draggedFrame.width > 0, draggedFrame.height > 0,
+              targetFrame.width > 0, targetFrame.height > 0 else {
+            return false
+        }
+
+        if let cursor = cursorPoint, targetFrame.contains(cursor) {
+            return true
+        }
+
+        let intersection = draggedFrame.intersection(targetFrame)
+        guard !intersection.isNull, !intersection.isEmpty else { return false }
+
+        let intersectionArea = intersection.width * intersection.height
+        let referenceArea = min(
+            draggedFrame.width * draggedFrame.height,
+            targetFrame.width * targetFrame.height
+        )
+        guard referenceArea > 0 else { return false }
+
+        return (intersectionArea / referenceArea) >= minimumOverlapFraction
     }
 }

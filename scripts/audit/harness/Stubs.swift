@@ -21,6 +21,7 @@ public enum KineticScrollingProfile: String, CaseIterable, Codable, Sendable {
 @MainActor
 public final class SettingsStore {
     public static let shared = SettingsStore()
+    public nonisolated static var applicationDefaults: UserDefaults { .standard }
 
     public var freezeOnRelease: Bool = false
     public var freeformScroll: Bool = true

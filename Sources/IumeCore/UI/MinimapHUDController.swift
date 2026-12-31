@@ -139,6 +139,9 @@ public final class HUDHostingView: NSHostingView<AnyView> {
         }
 
         let style = SettingsStore.shared.hudStyle
+        if isActionBarHit(at: local) {
+            return super.hitTest(point) ?? self
+        }
         switch style {
         case .semicircle:
             // The visible glass is a half ellipse whose flat base sits on the panel's bottom
@@ -183,12 +186,39 @@ public final class HUDHostingView: NSHostingView<AnyView> {
         return isFlipped ? CGPoint(x: raw.x, y: bounds.height - raw.y) : raw
     }
 
+    public override func scrollWheel(with event: NSEvent) {
+        guard let controller = controller else {
+            super.scrollWheel(with: event)
+            return
+        }
+        controller.cancelFadeOutIfNeeded()
+        let delta = abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY)
+            ? event.scrollingDeltaX
+            : event.scrollingDeltaY
+        guard abs(delta) > 0.01 else { return }
+        let st = controller.state
+        let maxOffset = max(1.0, st.totalStripWidth - st.visibleWidth)
+        let currentRatio = Double(st.viewportOffset / maxOffset)
+        let scale = event.hasPreciseScrollingDeltas ? 1.5 : 18.0
+        let nextRatio = min(1.0, max(0.0, currentRatio - Double(delta * scale / maxOffset)))
+        controller.beginScrub()
+        controller.updateScrub(ratio: nextRatio)
+        controller.endScrub(ratio: nextRatio)
+    }
+
     public override func mouseDown(with event: NSEvent) {
         guard let controller = controller else {
             super.mouseDown(with: event)
             return
         }
+        controller.cancelFadeOutIfNeeded()
         let loc = localPoint(for: event)
+        if isActionBarHit(at: loc) {
+            draggedColumn = nil
+            isScrubbing = false
+            super.mouseDown(with: event)
+            return
+        }
         dragStartPoint = loc
         hasDraggedBeyondSlop = false
         hasPlayedGrabCue = false
@@ -297,6 +327,7 @@ public final class HUDHostingView: NSHostingView<AnyView> {
 
     public override func mouseMoved(with event: NSEvent) {
         guard let controller = controller else { return }
+        controller.cancelFadeOutIfNeeded()
         let loc = localPoint(for: event)
         let dx = loc.x - lastHoverPoint.x
         let dy = loc.y - lastHoverPoint.y
@@ -319,6 +350,76 @@ public final class HUDHostingView: NSHostingView<AnyView> {
     public override func mouseExited(with event: NSEvent) {
         lastHoverPoint = CGPoint(x: -9999, y: -9999)
         controller?.endHover()
+    }
+
+    private func isActionBarHit(at local: CGPoint) -> Bool {
+        guard let controller = controller, !controller.actionBarRectInView.isEmpty else { return false }
+        let flipped = CGPoint(x: local.x, y: bounds.height - local.y)
+        return controller.actionBarRectInView.insetBy(dx: -6, dy: -6).contains(flipped)
+    }
+
+    public override func menu(for event: NSEvent) -> NSMenu? {
+        guard let controller = controller else { return nil }
+        let loc = localPoint(for: event)
+        let targetCol = columnTickHit(at: loc) ?? controller.state.focusedIndex
+        guard controller.state.columns.indices.contains(targetCol) else { return nil }
+
+        let col = controller.state.columns[targetCol]
+        let name = col.appName.isEmpty ? "Window \(targetCol + 1)" : col.appName
+        let menu = NSMenu(title: name)
+
+        let focusItem = NSMenuItem(title: "Focus \(name)", action: #selector(handleContextFocus(_:)), keyEquivalent: "")
+        focusItem.target = self
+        focusItem.tag = targetCol
+        menu.addItem(focusItem)
+
+        menu.addItem(.separator())
+
+        let leftItem = NSMenuItem(title: "Move Left", action: #selector(handleContextShiftLeft(_:)), keyEquivalent: "")
+        leftItem.target = self
+        leftItem.tag = targetCol
+        leftItem.isEnabled = targetCol > 0
+        menu.addItem(leftItem)
+
+        let rightItem = NSMenuItem(title: "Move Right", action: #selector(handleContextShiftRight(_:)), keyEquivalent: "")
+        rightItem.target = self
+        rightItem.tag = targetCol
+        rightItem.isEnabled = targetCol + 1 < controller.state.columns.count
+        menu.addItem(rightItem)
+
+        menu.addItem(.separator())
+
+        let minItem = NSMenuItem(title: "Minimize", action: #selector(handleContextMinimize(_:)), keyEquivalent: "")
+        minItem.target = self
+        minItem.tag = targetCol
+        menu.addItem(minItem)
+
+        let closeItem = NSMenuItem(title: "Close", action: #selector(handleContextClose(_:)), keyEquivalent: "")
+        closeItem.target = self
+        closeItem.tag = targetCol
+        menu.addItem(closeItem)
+
+        return menu
+    }
+
+    @objc private func handleContextFocus(_ sender: NSMenuItem) {
+        controller?.selectColumn(sender.tag)
+    }
+
+    @objc private func handleContextShiftLeft(_ sender: NSMenuItem) {
+        controller?.shiftColumnLeft(at: sender.tag)
+    }
+
+    @objc private func handleContextShiftRight(_ sender: NSMenuItem) {
+        controller?.shiftColumnRight(at: sender.tag)
+    }
+
+    @objc private func handleContextMinimize(_ sender: NSMenuItem) {
+        controller?.minimizeColumn(at: sender.tag)
+    }
+
+    @objc private func handleContextClose(_ sender: NSMenuItem) {
+        controller?.closeColumn(at: sender.tag)
     }
 
     // MARK: - Geometry & Hit Calculations
@@ -507,6 +608,9 @@ public final class HUDHostingView: NSHostingView<AnyView> {
         var best: Int?
         var bestDistance = CGFloat.greatestFiniteMagnitude
         for (position, frame) in frames.enumerated() {
+            if local.x >= frame.minX && local.x <= frame.maxX {
+                return geometries[position].index
+            }
             let distance = abs(local.x - frame.midX)
             // Narrow columns keep a generous target; overlap resolves to the nearest centre.
             let tolerance = max(frame.width / 2, 9) + 2
@@ -609,17 +713,21 @@ public final class HUDHostingView: NSHostingView<AnyView> {
     /// what is drawn.
     public func linearColumn(at local: CGPoint) -> Int? {
         guard let st = controller?.state, !st.columns.isEmpty else { return nil }
+        // Restrict to the pill track band (exclude top header & bottom action bar)
+        let viewY = bounds.height - local.y
+        guard viewY >= 24.0 && viewY <= bounds.height - 22.0 else { return nil }
+
         let trackLeft: CGFloat = 14.0
         let trackWidth = bounds.width - 28.0
         guard trackWidth > 0 else { return nil }
 
         let count = st.columns.count
-        let spacing: CGFloat = 3.0
-        let pillSpace = trackWidth - CGFloat(count) * spacing
+        let spacing: CGFloat = 4.0
+        let pillSpace = max(1, trackWidth - CGFloat(max(0, count - 1)) * spacing)
         var cursor = trackLeft
         for (idx, column) in st.columns.enumerated() {
             let fraction = column.width / max(1.0, st.totalStripWidth)
-            let pillWidth = max(8, fraction * pillSpace)
+            let pillWidth = max(24, fraction * pillSpace)
             if local.x >= cursor && local.x <= cursor + pillWidth {
                 return idx
             }
@@ -679,6 +787,11 @@ public final class HUDHostingView: NSHostingView<AnyView> {
     }
 }
 
+private final class HUDPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+}
+
 /// Floating Minimap HUD Controller managing multiple display styles (Semicircle dome, Circular dial, Linear bar).
 /// Provides real-time strip visualization, 1:1 scrubbing, tick grabbing, and drag-and-drop window reordering.
 @MainActor
@@ -706,6 +819,9 @@ public final class MinimapHUDController: ObservableObject {
     /// Latest pointer position in the hosting view's AppKit coordinates while a column drag is
     /// in flight. The half-ellipse HUD draws a ghost orb at this point.
     @Published public private(set) var dragPointer: CGPoint?
+    /// Exact frame of `HUDColumnActionBar` in the hosting view's flipped coordinate space,
+    /// used by `HUDHostingView` so action buttons are never intercepted as track scrubs.
+    public var actionBarRectInView: CGRect = .zero
 
     /// Set by WorkspaceManager. Invoked with a 0...1 ratio across the strip's scrollable range.
     public var onScrub: ((Double) -> Void)?
@@ -718,6 +834,10 @@ public final class MinimapHUDController: ObservableObject {
     /// `fromIndex` is the column's index in the *current* ordering; `toIndex` is its index in
     /// the *resulting* ordering, i.e. the position the column was lifted out of and dropped into.
     public var onMoveColumn: ((Int, Int) -> Void)?
+    /// Invoked when the user clicks Close on a column in the HUD.
+    public var onCloseColumn: ((Int) -> Void)?
+    /// Invoked when the user clicks Minimize on a column in the HUD.
+    public var onMinimizeColumn: ((Int) -> Void)?
 
     /// The dial is a singleton: the panel hosts a view that observes the controller, so a
     /// second instance would retain itself in a cycle and leak for the life of the process.
@@ -728,7 +848,7 @@ public final class MinimapHUDController: ObservableObject {
     private func setupPanel() {
         let style = SettingsStore.shared.hudStyle
         let size = panelSize(for: style)
-        let p = NSPanel(
+        let p = HUDPanel(
             contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
@@ -775,6 +895,21 @@ public final class MinimapHUDController: ObservableObject {
             .sink { [weak self] isShown in
                 if !isShown {
                     self?.hideImmediately()
+                }
+            }
+            .store(in: &cancellables)
+
+        SettingsStore.shared.$hudAlwaysVisible
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] alwaysVisible in
+                guard let self = self else { return }
+                if alwaysVisible {
+                    if SettingsStore.shared.showMinimapHUD {
+                        self.lastActivityTime = CACurrentMediaTime()
+                        self.present(animated: true)
+                    }
+                } else {
+                    self.fadeOut(force: true)
                 }
             }
             .store(in: &cancellables)
@@ -918,9 +1053,9 @@ public final class MinimapHUDController: ObservableObject {
 
         let newFocusedIndex = focusedIndex ?? 0
 
-        // Throttle SwiftUI state updates to ~30 FPS during live scrolling to avoid frame drops.
+        // Throttle SwiftUI state updates to ~60 FPS so upstream 30 Hz scroll updates are never dropped.
         let timeSinceLastUpdate = now - lastStateUpdateTime
-        let shouldThrottle = !isSettling && timeSinceLastUpdate < 0.033
+        let shouldThrottle = !isSettling && timeSinceLastUpdate < 0.014
 
         let shouldUpdateState = !shouldThrottle && (
             abs(state.viewportOffset - viewportOffset) >= 0.75 ||
@@ -994,6 +1129,7 @@ public final class MinimapHUDController: ObservableObject {
         presentationToken &+= 1
         isFadingIn = true
         isFadingOut = false
+        p.ignoresMouseEvents = false
         p.orderFrontRegardless()
 
         if animated && p.alphaValue < 0.99 {
@@ -1005,8 +1141,6 @@ public final class MinimapHUDController: ObservableObject {
                 MainActor.assumeIsolated {
                     guard let self = self else { return }
                     self.isFadingIn = false
-                    // Accept clicks only once the panel is actually visible; a panel still at
-                    // near-zero alpha must not eat clicks aimed at the window underneath.
                     p.ignoresMouseEvents = false
                     if autoHide { self.scheduleAutoHide() }
                 }
@@ -1090,7 +1224,9 @@ public final class MinimapHUDController: ObservableObject {
             p.animator().alphaValue = 0.0
         }, completionHandler: { [weak self] in
             MainActor.assumeIsolated {
-                guard let self = self, self.presentationToken == token else { return }
+                guard let self = self,
+                      self.presentationToken == token,
+                      self.interaction == .idle else { return }
                 self.isFadingOut = false
                 p.orderOut(nil)
                 // A torn-down panel must stop intercepting clicks meant for the windows
@@ -1099,6 +1235,19 @@ public final class MinimapHUDController: ObservableObject {
                 p.alphaValue = 0
             }
         })
+    }
+
+    public func cancelFadeOutIfNeeded() {
+        lastActivityTime = CACurrentMediaTime()
+        guard isFadingOut, let p = panel else { return }
+        presentationToken &+= 1
+        isFadingOut = false
+        p.ignoresMouseEvents = false
+        p.alphaValue = 1.0
+        p.orderFrontRegardless()
+        if !SettingsStore.shared.hudAlwaysVisible {
+            scheduleAutoHide()
+        }
     }
 
     /// Tears the dial down without fading — used when the HUD setting is switched off entirely.
@@ -1238,6 +1387,34 @@ public final class MinimapHUDController: ObservableObject {
     public func selectColumn(_ index: Int) {
         HudSoundEngine.shared.play(.snap)
         onSelectColumn?(index)
+    }
+
+    public func closeColumn(at index: Int) {
+        guard index >= 0 && index < state.columns.count else { return }
+        lastActivityTime = CACurrentMediaTime()
+        HudSoundEngine.shared.play(.drop)
+        onCloseColumn?(index)
+    }
+
+    public func minimizeColumn(at index: Int) {
+        guard index >= 0 && index < state.columns.count else { return }
+        lastActivityTime = CACurrentMediaTime()
+        HudSoundEngine.shared.play(.snap)
+        onMinimizeColumn?(index)
+    }
+
+    public func shiftColumnLeft(at index: Int) {
+        guard index > 0 && index < state.columns.count else { return }
+        lastActivityTime = CACurrentMediaTime()
+        HudSoundEngine.shared.play(.drop)
+        onMoveColumn?(index, index - 1)
+    }
+
+    public func shiftColumnRight(at index: Int) {
+        guard index >= 0 && index + 1 < state.columns.count else { return }
+        lastActivityTime = CACurrentMediaTime()
+        HudSoundEngine.shared.play(.drop)
+        onMoveColumn?(index, index + 1)
     }
 
     /// Restarts the auto-hide countdown after a gesture finishes, so the user always gets a full

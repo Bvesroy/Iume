@@ -59,6 +59,7 @@ public struct MinimapHUDView: View {
             if case .dragging(let c, let i) = controller.interaction { return (c, i) }
             return nil
         }()
+        let stripShiftAngle = 0.0
 
         return ZStack {
             glassBackdrop
@@ -68,22 +69,36 @@ public struct MinimapHUDView: View {
             tickLadder
             trackBase
             innerFramingRing
-            columnCapsules(geometries: geometries, viewport: viewport, dragState: dragState)
+            columnCapsules(
+                geometries: geometries,
+                viewport: viewport,
+                dragState: dragState,
+                shiftAngle: stripShiftAngle
+            )
             if !st.columns.isEmpty {
                 viewportCropMarks(viewport: viewport)
             }
-            appOrbs(geometries: geometries, dragState: dragState)
+            appOrbs(geometries: geometries, dragState: dragState, shiftAngle: stripShiftAngle)
             if let dragState {
                 insertionMarker(insertion: dragState.insertion)
             }
             coreReadout(state: st, dragState: dragState)
             counterReadout(state: st, dragState: dragState)
             dragChip(dragState: dragState)
+            if dragState == nil {
+                hudColumnActionBar(
+                    state: st,
+                    hoveredIndex: hoveredIndex,
+                    controller: controller
+                )
+                .offset(y: Metrics.bezelRadius + 20)
+            }
         }
         .frame(width: diameter, height: diameter)
         .opacity(controller.interaction == .idle ? 0.84 : 1.0)
         .animation(.easeOut(duration: 0.22), value: controller.interaction)
         .animation(.spring(response: 0.34, dampingFraction: 0.86), value: controller.state.focusedIndex)
+        .animation(.interactiveSpring(response: 0.22, dampingFraction: 0.86), value: st.viewportOffset)
         .contentShape(Circle())
     }
 
@@ -195,7 +210,8 @@ public struct MinimapHUDView: View {
     private func columnCapsules(
         geometries: [DialColumnGeometry],
         viewport: (start: Double, end: Double),
-        dragState: (column: Int, insertion: Int)?
+        dragState: (column: Int, insertion: Int)?,
+        shiftAngle: Double
     ) -> some View {
         let trackFactor = DialGeometry.sweepAngleDegrees / 360.0
         // Keeps a hairline of track visible between touching columns even when the strip gap is 0.
@@ -206,7 +222,7 @@ public struct MinimapHUDView: View {
                 let isFocused = geo.index == controller.state.focusedIndex
                 let isHovered = hoveredIndex == geo.index
                 let isDragged = dragState?.column == geo.index
-                let isInViewport = geo.centerRatio >= viewport.start && geo.centerRatio <= viewport.end
+                let isInViewport = geo.endRatio >= viewport.start && geo.startRatio <= viewport.end
 
                 let from = min(trackFactor, max(0, geo.startRatio * trackFactor + trimInset))
                 let to = min(trackFactor, max(from, geo.endRatio * trackFactor - trimInset))
@@ -223,7 +239,7 @@ public struct MinimapHUDView: View {
                             style: StrokeStyle(lineWidth: width + 7, lineCap: .round)
                         )
                         .blur(radius: 8)
-                        .rotationEffect(.degrees(DialGeometry.startAngleDegrees))
+                        .rotationEffect(.degrees(DialGeometry.startAngleDegrees + shiftAngle))
                         .padding(radiusInset)
                 }
 
@@ -238,7 +254,7 @@ public struct MinimapHUDView: View {
                         ),
                         style: StrokeStyle(lineWidth: width, lineCap: .round)
                     )
-                    .rotationEffect(.degrees(DialGeometry.startAngleDegrees))
+                    .rotationEffect(.degrees(DialGeometry.startAngleDegrees + shiftAngle))
                     .padding(radiusInset)
             }
         }
@@ -247,9 +263,9 @@ public struct MinimapHUDView: View {
 
     private func capsuleColor(isFocused: Bool, isHovered: Bool, isDragged: Bool, isInViewport: Bool) -> Color {
         if isDragged { return Color.white.opacity(0.10) }
-        if isFocused { return Color.white.opacity(0.86) }
-        if isHovered { return Color.white.opacity(0.62) }
-        return Color.white.opacity(isInViewport ? 0.46 : 0.19)
+        if isFocused { return Color.white.opacity(0.92) }
+        if isHovered { return Color.white.opacity(0.68) }
+        return isInViewport ? Color.accentColor.opacity(0.62) : Color.white.opacity(0.19)
     }
 
     // MARK: - Viewport
@@ -303,7 +319,8 @@ public struct MinimapHUDView: View {
 
     private func appOrbs(
         geometries: [DialColumnGeometry],
-        dragState: (column: Int, insertion: Int)?
+        dragState: (column: Int, insertion: Int)?,
+        shiftAngle: Double
     ) -> some View {
         let offset = diameter / 2
         let radius = Metrics.trackRadius
@@ -319,7 +336,7 @@ public struct MinimapHUDView: View {
                 let column = controller.state.columns.indices.contains(geo.index)
                     ? controller.state.columns[geo.index]
                     : nil
-                let radians = DialGeometry.angle(forStripRatio: geo.centerRatio) * .pi / 180
+                let radians = (DialGeometry.angle(forStripRatio: geo.centerRatio) + shiftAngle) * .pi / 180
                 let size = isFocused ? min(Metrics.orbSizeFocused, ceiling + 3) : ceiling
 
                 orbView(
@@ -622,6 +639,8 @@ public struct MinimapOrbitalRingView: View {
             return nil
         }()
         let center = CGPoint(x: diameter / 2.0, y: diameter / 2.0)
+        let vpCenterRatio = (viewport.start + viewport.end) * 0.5
+        let orbitShiftDegrees = st.totalStripWidth > st.visibleWidth ? (0.5 - vpCenterRatio) * 180.0 : 0.0
 
         return ZStack {
             // Outer Halo Glass Ring
@@ -645,6 +664,7 @@ public struct MinimapOrbitalRingView: View {
                             ),
                             lineWidth: 2.0
                         )
+                        .rotationEffect(.degrees(orbitShiftDegrees))
                 )
 
             // Glowing Viewport Sweep on Orbit
@@ -662,8 +682,8 @@ public struct MinimapOrbitalRingView: View {
                     style: StrokeStyle(lineWidth: 16, lineCap: .round)
                 )
                 .blur(radius: 4)
-                .opacity(0.45)
-                .rotationEffect(.degrees(DialGeometry.startAngleDegrees))
+                .opacity(0.55)
+                .rotationEffect(.degrees(DialGeometry.startAngleDegrees + orbitShiftDegrees))
                 .padding(22)
 
             // Orbiting Window Nodes
@@ -672,8 +692,9 @@ public struct MinimapOrbitalRingView: View {
                 let isHovered = hoveredIndex == geo.index
                 let isDragged = dragState?.column == geo.index
                 let isDropTarget = dragState?.insertion == geo.index && dragState?.column != geo.index
+                let isInViewport = geo.endRatio >= viewport.start && geo.startRatio <= viewport.end
                 let colInfo = st.columns.indices.contains(geo.index) ? st.columns[geo.index] : nil
-                let angleDeg = DialGeometry.angle(forStripRatio: geo.centerRatio)
+                let angleDeg = DialGeometry.angle(forStripRatio: geo.centerRatio) + orbitShiftDegrees
                 let rad = angleDeg * .pi / 180.0
                 let x = center.x + cos(rad) * orbitRadius
                 let y = center.y + sin(rad) * orbitRadius
@@ -691,8 +712,8 @@ public struct MinimapOrbitalRingView: View {
                         .overlay(
                             Circle()
                                 .stroke(
-                                    isDropTarget ? Color.cyan : (isFocused ? Color.white : Color.white.opacity(0.32)),
-                                    lineWidth: isDropTarget ? 2.4 : 1.2
+                                    isDropTarget ? Color.cyan : (isFocused ? Color.white : (isInViewport ? Color.cyan.opacity(0.75) : Color.white.opacity(0.32))),
+                                    lineWidth: isDropTarget ? 2.4 : (isInViewport ? 1.6 : 1.2)
                                 )
                         )
 
@@ -741,9 +762,19 @@ public struct MinimapOrbitalRingView: View {
                     .fill(Color.black.opacity(0.65))
                     .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 1))
             )
+
+            if dragState == nil {
+                hudColumnActionBar(
+                    state: st,
+                    hoveredIndex: hoveredIndex,
+                    controller: controller
+                )
+                .offset(y: diameter / 2.0 + 18)
+            }
         }
         .frame(width: diameter, height: diameter)
         .shadow(color: .black.opacity(0.45), radius: 18, x: 0, y: 8)
+        .animation(.interactiveSpring(response: 0.22, dampingFraction: 0.86), value: st.viewportOffset)
     }
 }
 
@@ -781,7 +812,8 @@ public struct MinimapTurntableDiscView: View {
         }()
         let center = CGPoint(x: diameter / 2.0, y: diameter / 2.0)
         let vpCenterRatio = (viewport.start + viewport.end) * 0.5
-        let needleAngle = DialGeometry.angle(forStripRatio: vpCenterRatio)
+        let discRotationDegrees = st.totalStripWidth > st.visibleWidth ? (0.5 - vpCenterRatio) * 180.0 : 0.0
+        let needleAngle = DialGeometry.angle(forStripRatio: vpCenterRatio) + discRotationDegrees
 
         return ZStack {
             // Grooved Vinyl / Brushed Metal Platter
@@ -810,6 +842,7 @@ public struct MinimapTurntableDiscView: View {
                     .stroke(Color.white.opacity(0.22), lineWidth: 1.5)
             }
             .clipShape(Circle())
+            .rotationEffect(.degrees(discRotationDegrees))
 
             // Sweeping Viewport Needle / Indicator Arm
             Capsule()
@@ -830,8 +863,9 @@ public struct MinimapTurntableDiscView: View {
                 let isFocused = geo.index == st.focusedIndex
                 let isHovered = hoveredIndex == geo.index
                 let isDragged = dragState?.column == geo.index
+                let isInViewport = geo.endRatio >= viewport.start && geo.startRatio <= viewport.end
                 let colInfo = st.columns.indices.contains(geo.index) ? st.columns[geo.index] : nil
-                let angleDeg = DialGeometry.angle(forStripRatio: geo.centerRatio)
+                let angleDeg = DialGeometry.angle(forStripRatio: geo.centerRatio) + discRotationDegrees
                 let rad = angleDeg * .pi / 180.0
                 let x = center.x + cos(rad) * rimRadius
                 let y = center.y + sin(rad) * rimRadius
@@ -842,7 +876,10 @@ public struct MinimapTurntableDiscView: View {
                         .fill(isFocused ? Color.orange : Color.black.opacity(0.82))
                         .overlay(
                             Circle()
-                                .stroke(isFocused ? Color.white : Color.white.opacity(0.28), lineWidth: 1.2)
+                                .stroke(
+                                    isFocused ? Color.white : (isInViewport ? Color.orange.opacity(0.80) : Color.white.opacity(0.28)),
+                                    lineWidth: isInViewport ? 1.5 : 1.2
+                                )
                         )
                     if let colInfo, let icon = controller.icon(for: colInfo.bundleIdentifier) {
                         Image(nsImage: icon)
@@ -885,13 +922,55 @@ public struct MinimapTurntableDiscView: View {
                     .fill(Color.black.opacity(0.82))
                     .overlay(Circle().stroke(Color.orange.opacity(0.55), lineWidth: 1.5))
             )
+
+            if dragState == nil {
+                hudColumnActionBar(
+                    state: st,
+                    hoveredIndex: hoveredIndex,
+                    controller: controller
+                )
+                .offset(y: diameter / 2.0 + 18)
+            }
         }
         .frame(width: diameter, height: diameter)
         .shadow(color: .black.opacity(0.45), radius: 18, x: 0, y: 8)
+        .animation(.interactiveSpring(response: 0.22, dampingFraction: 0.86), value: st.viewportOffset)
     }
 }
 
 // MARK: - Helpers
+
+@ViewBuilder
+private func hudColumnActionBar(
+    state st: MinimapState,
+    hoveredIndex: Int?,
+    controller: MinimapHUDController
+) -> some View {
+    let targetIndex: Int? = {
+        if let hoveredIndex, st.columns.indices.contains(hoveredIndex) {
+            return hoveredIndex
+        }
+        if st.columns.indices.contains(st.focusedIndex) {
+            return st.focusedIndex
+        }
+        return nil
+    }()
+
+    if let col = targetIndex {
+        let info = st.columns[col]
+        let title = info.appName.isEmpty ? info.title : info.appName
+        HUDColumnActionBar(
+            index: col,
+            totalCount: st.columns.count,
+            title: title,
+            onFocus: { controller.selectColumn(col) },
+            onShiftLeft: { controller.shiftColumnLeft(at: col) },
+            onShiftRight: { controller.shiftColumnRight(at: col) },
+            onMinimize: { controller.minimizeColumn(at: col) },
+            onClose: { controller.closeColumn(at: col) }
+        )
+    }
+}
 
 /// Helper NSVisualEffectView wrapper for SwiftUI.
 public struct VisualEffectBlur: NSViewRepresentable {

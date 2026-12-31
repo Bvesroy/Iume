@@ -90,6 +90,10 @@ public final class ScrollController {
     /// user is driving it, in either direction. Never fires in non-loop mode, and never
     /// on the whole-period re-basing that only happens at rest (that is invisible).
     public var onLoopSeamCrossed: (() -> Void)?
+    /// Optional predicate queried before intercepting scroll or multitouch gestures.
+    /// When this returns `true` (e.g., during an active window drag-to-group or tab drag),
+    /// strip scrolling is suppressed so gestures cannot shift `viewportOffset` mid-drag.
+    public var isWindowDragActive: (() -> Bool)?
     
     // MARK: - Single Motion Owner
 
@@ -249,7 +253,7 @@ public final class ScrollController {
     /// Only future events can be handed back — events already consumed by the tap
     /// cannot be replayed into another application.
     public var diagonalHandbackEnabled: Bool =
-        UserDefaults.standard.bool(forKey: "iume.diagonalHandback")
+        SettingsStore.applicationDefaults.bool(forKey: "iume.diagonalHandback")
     private var stripVerticalIntentX: CGFloat = 0
     private var stripVerticalIntentY: CGFloat = 0
     private var stripVerticalIntentSamples = 0
@@ -1062,7 +1066,7 @@ public final class ScrollController {
     }
 
     private func traceGesture(_ message: String, force: Bool = false) {
-        let enabled = UserDefaults.standard.bool(forKey: "iume.gestureDiagnostics")
+        let enabled = SettingsStore.applicationDefaults.bool(forKey: "iume.gestureDiagnostics")
         guard enabled || force else { return }
         let now = CACurrentMediaTime()
         guard force || now - lastGestureTraceTime >= 0.10 else { return }
@@ -1896,6 +1900,21 @@ public final class ScrollController {
         phase: Int64 = 0,
         momentumPhase: Int64 = 0
     ) -> Bool {
+        if isWindowDragActive?() == true {
+            gestureOwner = .undecided
+            handedBackThisGesture = false
+            resetDiagonalIntent()
+            return false
+        }
+
+        let currentMax = onQueryMaxOffset?() ?? maxOffset
+        if currentMax <= 0.5 && !isLoopModeEnabled {
+            gestureOwner = .undecided
+            handedBackThisGesture = false
+            resetDiagonalIntent()
+            return false
+        }
+
         let settings = SettingsStore.shared
         let hasOption = flags.contains(.maskAlternate)
         let hasControl = flags.contains(.maskControl)
@@ -2280,6 +2299,18 @@ public final class ScrollController {
     }
     
     private func handleMultitouchContact(avgX: Double, avgY: Double, count: Int, timestamp: Double) {
+        if isWindowDragActive?() == true {
+            lastTouchCentroidX = nil
+            lastTouchCentroidY = nil
+            lastTouchCount = 0
+            return
+        }
+        if (onQueryMaxOffset?() ?? maxOffset) <= 0.5 && !isLoopModeEnabled {
+            lastTouchCentroidX = nil
+            lastTouchCentroidY = nil
+            lastTouchCount = 0
+            return
+        }
         // Prevent 200-400px centroid jump when finger count changes between 3 and 4
         guard count == lastTouchCount else {
             lastTouchCount = count

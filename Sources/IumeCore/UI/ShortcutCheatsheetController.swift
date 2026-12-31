@@ -38,7 +38,8 @@ public final class ShortcutCheatsheetController {
             p.isMovableByWindowBackground = true
             p.isReleasedWhenClosed = false
             p.level = .floating
-            p.collectionBehavior = [.canJoinAllSpaces, .transient, .ignoresCycle]
+            p.hidesOnDeactivate = false
+            p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
             p.minSize = NSSize(width: 560, height: 380)
             panel = p
         }

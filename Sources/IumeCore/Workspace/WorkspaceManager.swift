@@ -67,6 +67,7 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
     }
     @Published public private(set) var activeSpaceId: UInt64 = 1
     @Published public private(set) var activeWorkspaceIndex: Int = 1
+    private var lastNormalSpaceKey: WorkspaceKey?
     
     // High-frequency viewport offset tracking (decoupled from @Published workspaces to eliminate 60-120Hz Combine objectWillChange churn)
     private var activeViewportOffsets: [CGDirectDisplayID: CGFloat] = [:]
@@ -177,6 +178,13 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
     
     public func setActiveSpaceId(_ id: UInt64) {
         activeSpaceId = id
+        recordLastNormalSpaceIfNeeded()
+    }
+
+    private func recordLastNormalSpaceIfNeeded() {
+        if activeDisplayId != 0 && !spaceManager.isFullScreenSpace(activeSpaceId) {
+            lastNormalSpaceKey = currentWorkspaceKey
+        }
     }
     
     public var layoutEngine: LayoutEngine {
@@ -296,10 +304,14 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
         settings.isEnabled = false
         periodicReconcileTimer?.invalidate()
         periodicReconcileTimer = nil
+        persistenceTimer?.invalidate()
+        persistenceTimer = nil
         saveCurrentLayout()
         scrollController.stopEventTap()
+        observer.cleanup()
         FocusBorderOverlay.shared.hide()
         TabBarOverlayController.shared.hideAll()
+        WorkspaceTabBarController.shared.hideAll()
         DimmingOverlayController.shared.hide()
         MinimapHUDController.shared.fadeOut()
         if let monitor = globalMouseUpMonitor {
@@ -312,6 +324,10 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
         activelyResizingWindowId = nil
         dragSuppressionTimer?.invalidate()
         dragSuppressionTimer = nil
+        resizeSuppressionTimer?.invalidate()
+        resizeSuppressionTimer = nil
+        programmaticResetTimer?.invalidate()
+        programmaticResetTimer = nil
         restoreAllWindowFrames()
         parkedWindowIds.removeAll()
         registry.removeAll(keepOriginalFrames: false)
@@ -490,6 +506,60 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
             self.applyLayout(animated: self.settings.enableTransitions)
             self.schedulePersistenceSave()
         }
+        hud.onCloseColumn = { [weak self] colIndex in
+            Task { @MainActor in
+                self?.closeColumn(at: colIndex)
+            }
+        }
+        hud.onMinimizeColumn = { [weak self] colIndex in
+            Task { @MainActor in
+                self?.minimizeColumn(at: colIndex)
+            }
+        }
+    }
+
+    /// Closes the active (or first) window in the column at `index` and refreshes the strip.
+    @MainActor
+    public func closeColumn(at index: Int) {
+        guard var ws = workspaces[activeDisplayId],
+              index >= 0, index < ws.columns.count else { return }
+        let col = ws.columns[index]
+        guard let targetId = col.activeWindowId ?? col.windowIds.first else { return }
+        if let ax = registry.getAXElement(windowId: targetId) {
+            controller.close(element: ax)
+        }
+        registry.unregister(windowId: targetId)
+        ws.focusedColumnIndex = layoutEngine.removeWindow(
+            targetId,
+            from: &ws.columns,
+            currentFocusedIndex: ws.focusedColumnIndex
+        )
+        workspaces[activeDisplayId] = ws
+        applyLayout(animated: settings.enableTransitions)
+        schedulePersistenceSave()
+        diagnostics.log(category: "Window", message: "Closed column \(index) window: \(targetId)")
+    }
+
+    /// Minimizes the active (or first) window in the column at `index` and refreshes the strip and HUD.
+    @MainActor
+    public func minimizeColumn(at index: Int) {
+        guard var ws = workspaces[activeDisplayId],
+              index >= 0, index < ws.columns.count else { return }
+        let col = ws.columns[index]
+        guard let targetId = col.activeWindowId ?? col.windowIds.first else { return }
+        if let ax = registry.getAXElement(windowId: targetId) {
+            controller.minimize(element: ax)
+        }
+        registry.unregister(windowId: targetId)
+        ws.focusedColumnIndex = layoutEngine.removeWindow(
+            targetId,
+            from: &ws.columns,
+            currentFocusedIndex: ws.focusedColumnIndex
+        )
+        workspaces[activeDisplayId] = ws
+        applyLayout(animated: settings.enableTransitions)
+        schedulePersistenceSave()
+        diagnostics.log(category: "Window", message: "Minimized column \(index) window: \(targetId)")
     }
     
     private var periodicReconcileTimer: Timer?
@@ -566,6 +636,7 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
         
         let windows = registry.allWindows()
         for win in windows {
+            if win.isFullScreen { continue }
             guard let ax = registry.getAXElement(windowId: win.id) else { continue }
             var target = win.initialFrame
             if let display = displayManager.activeDisplays.first(where: { $0.frame.intersects(target) }) ?? displayManager.primaryDisplay() {
@@ -603,6 +674,7 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
         if let primary = displayManager.primaryDisplay() {
             activeDisplayId = primary.id
         }
+        recordLastNormalSpaceIfNeeded()
     }
     
     public func discoverAndRegisterWindows() {
@@ -793,6 +865,20 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
             return self.refreshScrollBounds(for: ws).maxOffset
         }
         
+        scrollController.isWindowDragActive = { [weak self] in
+            guard let self = self else { return false }
+            let isMouseMovingOrResizing: Bool
+            switch self.mouseStateKeeper.state {
+            case .moving, .resizing:
+                isMouseMovingOrResizing = true
+            default:
+                isMouseMovingOrResizing = false
+            }
+            return self.activelyDraggingWindowId != nil
+                || self.activelyResizingWindowId != nil
+                || isMouseMovingOrResizing
+        }
+        
         scrollController.onViewportOffsetChanged = { [weak self] newOffset in
             guard let self = self else { return }
             self.activeViewportOffsets[self.activeDisplayId] = newOffset
@@ -824,16 +910,32 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
             guard now - self.lastMinimapUpdateTime >= 0.033 else { return }
             guard let ws = self.workspaces[self.activeDisplayId] else { return }
             self.lastMinimapUpdateTime = now
-            let activeTitle = self.registry.focusedId.flatMap { self.registry.get(windowId: $0)?.title } ?? ""
+            let bounds = self.scrollBounds(for: ws)
+            let liveFocusedIndex: Int?
+            if self.scrollController.lastActivitySource != .programmatic, !ws.columns.isEmpty {
+                liveFocusedIndex = self.layoutEngine.prominentColumnIndex(
+                    for: offset,
+                    columns: ws.columns,
+                    visibleWidth: bounds.usableWidth,
+                    gap: bounds.gap
+                ) ?? ws.focusedColumnIndex
+            } else {
+                liveFocusedIndex = ws.focusedColumnIndex
+            }
+            let activeWinId = liveFocusedIndex.flatMap { idx in
+                ws.columns.indices.contains(idx) ? (ws.columns[idx].activeWindowId ?? ws.columns[idx].windowIds.first) : nil
+            } ?? self.registry.focusedId
+            let activeTitle = activeWinId.flatMap { self.registry.get(windowId: $0)?.title } ?? ""
             let screen = self.cachedScreen(for: self.activeDisplayId)
             MinimapHUDController.shared.update(
-                columns: ws.columns,
+                columns: self.makeDialColumns(for: ws),
                 totalStripWidth: self.layoutEngine.totalStripWidth(columns: ws.columns),
                 viewportOffset: offset,
                 visibleWidth: ws.displayGeometry.visibleFrame.width,
-                focusedIndex: ws.focusedColumnIndex,
+                focusedIndex: liveFocusedIndex,
                 activeTitle: activeTitle,
                 screen: screen,
+                gap: bounds.gap,
                 // Scroll activity is the explicit reveal boundary. Without this
                 // flag an auto-hidden HUD receives state updates but is never
                 // ordered back onto the screen.
@@ -994,6 +1096,59 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
         TabBarOverlayController.shared.onDuplicateTab = { [weak self] winId, colId in
             self?.duplicateTab(windowId: winId, inColumnWithId: colId)
         }
+        TabBarOverlayController.shared.onChangeTabColor = { [weak self] winId, colId, colorHex in
+            self?.setTabColor(windowId: winId, inColumnWithId: colId, colorHex: colorHex)
+        }
+        TabBarOverlayController.shared.onCreateGroup = { [weak self] winId, colId in
+            self?.createNamedGroup(fromWindowId: winId, inColumnWithId: colId, name: nil)
+        }
+        
+        // Top-level workspace tab bar
+        WorkspaceTabBarController.shared.onSelectTab = { [weak self] winId, colId in
+            self?.activateTab(windowId: winId, inColumnWithId: colId)
+        }
+        WorkspaceTabBarController.shared.onCloseTab = { [weak self] winId, colId in
+            self?.closeTab(windowId: winId, inColumnWithId: colId)
+        }
+        WorkspaceTabBarController.shared.onCloseOtherTabs = { [weak self] winId, colId in
+            self?.closeOtherTabs(windowId: winId, inColumnWithId: colId)
+        }
+        WorkspaceTabBarController.shared.onAddNewTab = { [weak self] in
+            self?.addTabToFocusedColumn()
+        }
+        WorkspaceTabBarController.shared.onDuplicateTab = { [weak self] winId, colId in
+            self?.duplicateTab(windowId: winId, inColumnWithId: colId)
+        }
+        WorkspaceTabBarController.shared.onReorderTab = { [weak self] winId, colId, newIndex in
+            self?.reorderTab(windowId: winId, inColumnWithId: colId, toIndex: newIndex)
+        }
+        WorkspaceTabBarController.shared.onMoveTabToGroup = { [weak self] winId, fromColId, toColId, targetIndex in
+            self?.moveTabBetweenColumns(windowId: winId, fromColumnId: fromColId, toColumnId: toColId, toIndex: targetIndex)
+        }
+        WorkspaceTabBarController.shared.onExtractTab = { [weak self] winId, colId in
+            self?.detachTab(windowId: winId, fromColumnWithId: colId)
+        }
+        WorkspaceTabBarController.shared.onCreateGroup = { [weak self] winId, colId in
+            self?.createNamedGroup(fromWindowId: winId, inColumnWithId: colId, name: nil)
+        }
+        WorkspaceTabBarController.shared.onUngroupAll = { [weak self] colId in
+            self?.ungroupAllTabs(inColumnWithId: colId)
+        }
+        WorkspaceTabBarController.shared.onRenameTab = { [weak self] winId, colId, newTitle in
+            self?.renameTab(windowId: winId, inColumnWithId: colId, newTitle: newTitle)
+        }
+        WorkspaceTabBarController.shared.onSetTabColor = { [weak self] winId, colId, colorHex in
+            self?.setTabColor(windowId: winId, inColumnWithId: colId, colorHex: colorHex)
+        }
+        WorkspaceTabBarController.shared.onRenameGroup = { [weak self] colId, newName in
+            self?.renameTabGroup(inColumnWithId: colId, newName: newName)
+        }
+        WorkspaceTabBarController.shared.onSetGroupColor = { [weak self] colId, colorHex in
+            self?.setTabGroupColor(inColumnWithId: colId, colorHex: colorHex)
+        }
+        WorkspaceTabBarController.shared.onToggleCollapseGroup = { [weak self] colId in
+            self?.toggleCollapseTabGroup(inColumnWithId: colId)
+        }
         
         // Window verification updates (app-quantized bounds sync, e.g. Terminal, Xcode)
         controller.onWindowFrameVerified = { [weak self] winId, verifiedFrame in
@@ -1047,6 +1202,7 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
         settings.$windowGap
             .removeDuplicates()
             .dropFirst()
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 guard let self = self, self.settings.isEnabled else { return }
                 self.reflowColumnsForGeometryChange()
@@ -1057,6 +1213,7 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
         settings.$appsEdgeTogether
             .removeDuplicates()
             .dropFirst()
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 guard let self = self, self.settings.isEnabled else { return }
                 self.reflowColumnsForGeometryChange()
@@ -1067,6 +1224,7 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
         settings.$edgeMargins
             .removeDuplicates()
             .dropFirst()
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 guard let self = self, self.settings.isEnabled else { return }
                 self.reflowColumnsForGeometryChange()
@@ -1077,15 +1235,28 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
         settings.$smartWindowMargins
             .removeDuplicates()
             .dropFirst()
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 guard let self = self, self.settings.isEnabled else { return }
+                self.reflowColumnsForGeometryChange()
                 self.applyLayout(animated: false)
+            }
+            .store(in: &cancellables)
+            
+        settings.$workspaceTabBarEnabled
+            .removeDuplicates()
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self = self, self.settings.isEnabled else { return }
+                self.applyLayout(animated: true)
             }
             .store(in: &cancellables)
             
         settings.$disablePaddingOnBuiltinDisplay
             .removeDuplicates()
             .dropFirst()
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 guard let self = self, self.settings.isEnabled else { return }
                 self.applyLayout(animated: false)
@@ -1095,6 +1266,7 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
         settings.$defaultColumnWidthRatio
             .removeDuplicates()
             .dropFirst()
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 guard let self = self, self.settings.isEnabled else { return }
                 self.reflowColumnsForGeometryChange()
@@ -1105,6 +1277,7 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
         settings.$centerMode
             .removeDuplicates()
             .dropFirst()
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 guard let self = self, self.settings.isEnabled else { return }
                 self.applyLayout(animated: true)
@@ -1114,6 +1287,7 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
         settings.$layoutMode
             .removeDuplicates()
             .dropFirst()
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 guard let self = self, self.settings.isEnabled else { return }
                 self.applyLayout(animated: true)
@@ -1123,6 +1297,7 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
         settings.$dimUnfocusedWindows
             .removeDuplicates()
             .dropFirst()
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] enabled in
                 guard let self = self, self.settings.isEnabled else { return }
                 if let ws = self.workspaces[self.activeDisplayId] {
@@ -1137,6 +1312,7 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
         settings.$showFocusBorder
             .removeDuplicates()
             .dropFirst()
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] enabled in
                 guard let self = self, self.settings.isEnabled else { return }
                 if enabled, let focusedId = self.registry.focusedId, let frame = self.registry.get(windowId: focusedId)?.frame, let ws = self.workspaces[self.activeDisplayId] {
@@ -1150,6 +1326,7 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
         settings.$showMinimapHUD
             .removeDuplicates()
             .dropFirst()
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] enabled in
                 guard let self = self, self.settings.isEnabled else { return }
                 if !enabled {
@@ -1163,6 +1340,7 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
         settings.$useLegacyOptionShortcuts
             .removeDuplicates()
             .dropFirst()
+            .receive(on: DispatchQueue.main)
             .sink { _ in
                 ShortcutManager.shared.registerDefaultShortcuts()
             }
@@ -1336,7 +1514,6 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
         if discovery.isEligibleWindow(element) {
             let classification = discovery.classifyWindow(element)
             let isFullscreen = discovery.copyBoolAttribute(element, attribute: "AXFullScreen" as CFString) ?? false
-            guard !isFullscreen else { return }
             
             let title = discovery.copyStringAttribute(element, attribute: kAXTitleAttribute as CFString) ?? "\(appName) Window"
             let frame = discovery.copyFrame(element) ?? CGRect(x: 100, y: 100, width: 800, height: 600)
@@ -1359,7 +1536,8 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
                 title: title,
                 frame: frame,
                 initialFrame: frame,
-                isFloating: (classification == .float)
+                isFloating: (classification == .float),
+                isFullScreen: isFullscreen
             )
             
             registry.register(window: managed, axElement: element)
@@ -1504,6 +1682,18 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
     
     private func handleWindowDestroyed(element: AXUIElement, pid: pid_t) {
         guard let winId = registry.findWindowId(matchingAXElement: element) else { return }
+        if activelyDraggingWindowId == winId {
+            activelyDraggingWindowId = nil
+            dragSuppressionTimer?.invalidate()
+            dragSuppressionTimer = nil
+            activeGroupingDropTargetColumnId = nil
+            GroupingPreviewOverlayController.shared.hide()
+        }
+        if activelyResizingWindowId == winId {
+            activelyResizingWindowId = nil
+            resizeSuppressionTimer?.invalidate()
+            resizeSuppressionTimer = nil
+        }
         registry.unregister(windowId: winId)
         
         guard var ws = workspaces[activeDisplayId] else { return }
@@ -1556,6 +1746,11 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
         
         // 1. Direct match with registered window
         if let winId = registry.findWindowId(matchingAXElement: element) {
+            let axIsFullScreen = discovery.copyBoolAttribute(element, attribute: "AXFullScreen" as CFString) ?? false
+            let didFullScreenChange = (registry.get(windowId: winId)?.isFullScreen ?? false) != axIsFullScreen
+            if didFullScreenChange {
+                registry.update(windowId: winId) { $0.isFullScreen = axIsFullScreen }
+            }
             let targetDispId = displayId(containing: winId) ?? activeDisplayId
             guard var ws = workspaces[targetDispId] else { return }
             ws.viewportOffset = activeViewportOffset(for: targetDispId)
@@ -1565,6 +1760,9 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
                 }
                 if registry.focusedId == winId && ws.focusedColumnIndex == colIdx && activeDisplayId == targetDispId {
                     workspaces[targetDispId] = ws
+                    if didFullScreenChange {
+                        applyLayout(animated: true)
+                    }
                     return
                 }
                 activeDisplayId = targetDispId
@@ -1574,7 +1772,7 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
                 
                 let vis = ws.displayGeometry.visibleFrame
                 let colOffsets = layoutEngine.columnStripOffsets(columns: ws.columns)
-                if colIdx < colOffsets.count {
+                if !didFullScreenChange, colIdx < colOffsets.count {
                     let colStripOffset = colOffsets[colIdx]
                     let colW = ws.columns[colIdx].width
                     let screenX = vis.origin.x + colStripOffset - ws.viewportOffset
@@ -1594,6 +1792,12 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
         if AXUIElementCopyAttributeValue(element, kAXWindowAttribute as CFString, &parentWindowRef) == .success,
            let parentWindow = parentWindowRef,
            let parentWinId = registry.findWindowId(matchingAXElement: (parentWindow as! AXUIElement)) {
+            let parentAX = parentWindow as! AXUIElement
+            let axIsFullScreen = discovery.copyBoolAttribute(parentAX, attribute: "AXFullScreen" as CFString) ?? false
+            let didFullScreenChange = (registry.get(windowId: parentWinId)?.isFullScreen ?? false) != axIsFullScreen
+            if didFullScreenChange {
+                registry.update(windowId: parentWinId) { $0.isFullScreen = axIsFullScreen }
+            }
             let targetDispId = displayId(containing: parentWinId) ?? activeDisplayId
             if let suppressedId = suppressedFocusNotificationWindowId,
                ProcessInfo.processInfo.systemUptime < suppressedFocusExpiration,
@@ -1608,6 +1812,9 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
                 }
                 if registry.focusedId == parentWinId && ws.focusedColumnIndex == colIdx && activeDisplayId == targetDispId {
                     workspaces[targetDispId] = ws
+                    if didFullScreenChange {
+                        applyLayout(animated: true)
+                    }
                     return
                 }
                 activeDisplayId = targetDispId
@@ -1617,7 +1824,7 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
                 
                 let vis = ws.displayGeometry.visibleFrame
                 let colOffsets = layoutEngine.columnStripOffsets(columns: ws.columns)
-                if colIdx < colOffsets.count {
+                if !didFullScreenChange, colIdx < colOffsets.count {
                     let colStripOffset = colOffsets[colIdx]
                     let colW = ws.columns[colIdx].width
                     let screenX = vis.origin.x + colStripOffset - ws.viewportOffset
@@ -1801,6 +2008,31 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
         case .selectLastTab: selectLastTab()
         case .moveTabLeft: reorderActiveTabInFocusedColumn(direction: -1)
         case .moveTabRight: reorderActiveTabInFocusedColumn(direction: 1)
+        case .renameTab:
+            if let focId = registry.focusedId, settings.workspaceTabBarEnabled {
+                WorkspaceTabBarController.shared.beginInlineRename(windowId: focId)
+            }
+        case .toggleCollapseTabGroup:
+            if let current = ws.focusedColumnIndex, current >= 0, current < ws.columns.count {
+                let col = ws.columns[current]
+                if col.isTabGroup {
+                    toggleCollapseTabGroup(inColumnWithId: col.id)
+                }
+            }
+        case .duplicateTab:
+            if let focId = registry.focusedId,
+               let current = ws.focusedColumnIndex, current >= 0, current < ws.columns.count {
+                let col = ws.columns[current]
+                duplicateTab(windowId: focId, inColumnWithId: col.id)
+            }
+        case .closeOtherTabs:
+            if let focId = registry.focusedId,
+               let current = ws.focusedColumnIndex, current >= 0, current < ws.columns.count {
+                let col = ws.columns[current]
+                if col.windowIds.count > 1 {
+                    closeOtherTabs(windowId: focId, inColumnWithId: col.id)
+                }
+            }
         case .sendToNextDisplay:
             sendFocusedColumnToNextDisplay(follow: false)
         case .sendToNextDisplayFollow:
@@ -2037,6 +2269,7 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
     
     public func applyCustomBoxFrameToActiveWindow(_ targetFrame: CGRect, label: String = "Custom Window Box") {
         guard let focId = registry.focusedId,
+              registry.get(windowId: focId)?.isFullScreen != true,
               let ax = registry.getAXElement(windowId: focId),
               var ws = workspaces[activeDisplayId] else { return }
         observer.recordExpectedFrame(targetFrame, for: focId, duration: 0.65)
@@ -2063,6 +2296,7 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
     
     public func snapActiveWindow(to action: WindowBoxAction) {
         guard let focId = registry.focusedId,
+              registry.get(windowId: focId)?.isFullScreen != true,
               let ax = registry.getAXElement(windowId: focId),
               let ws = workspaces[activeDisplayId] else { return }
         
@@ -2106,6 +2340,7 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
 
     public func scaleActiveWindow(factor: CGFloat) {
         guard let focId = registry.focusedId,
+              registry.get(windowId: focId)?.isFullScreen != true,
               let ax = registry.getAXElement(windowId: focId),
               let currentFrame = registry.get(windowId: focId)?.frame,
               let ws = workspaces[activeDisplayId] else { return }
@@ -2186,6 +2421,7 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
         
         controller.withAtomicScreenUpdates {
             for (id, frame) in updated {
+                if registry.get(windowId: id)?.isFullScreen == true { continue }
                 registry.update(windowId: id) {
                     $0.frame = frame
                     $0.preferredWidth = frame.width
@@ -2461,12 +2697,41 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
     }
     
     public func activateTab(windowId: WindowId, inColumnWithId columnId: UUID) {
-        guard var ws = workspaces[activeDisplayId] else { return }
+        let targetDisplayId: CGDirectDisplayID
+        if let activeWs = workspaces[activeDisplayId], activeWs.columns.contains(where: { $0.id == columnId }) {
+            targetDisplayId = activeDisplayId
+        } else if let found = workspaces.first(where: { $0.value.columns.contains(where: { $0.id == columnId }) }) {
+            targetDisplayId = found.key
+            activeDisplayId = targetDisplayId
+            syncDisplayLinkWithActiveDisplay()
+        } else if let normalKey = lastNormalSpaceKey,
+                  var lastNormalWs = spaceWorkspaces[normalKey],
+                  let colIdx = lastNormalWs.columns.firstIndex(where: { $0.id == columnId }) {
+            lastNormalWs.focusedColumnIndex = colIdx
+            lastNormalWs.columns[colIdx].selectWindow(windowId)
+            let bounds = refreshScrollBounds(for: lastNormalWs)
+            let centerOffset = layoutEngine.centerColumnOffset(
+                at: colIdx,
+                columns: lastNormalWs.columns,
+                visibleWidth: bounds.usableWidth,
+                loopMode: bounds.loopEligible
+            )
+            lastNormalWs.viewportOffset = bounds.loopEligible ? centerOffset : min(centerOffset, bounds.maxOffset)
+            spaceWorkspaces[normalKey] = lastNormalWs
+            
+            registry.focusedId = windowId
+            suppressFocusNotification(for: windowId, duration: 0.60)
+            focusWindowProgrammatically(windowId)
+            return
+        } else {
+            return
+        }
+        guard var ws = workspaces[targetDisplayId] else { return }
         guard let colIdx = ws.columns.firstIndex(where: { $0.id == columnId }) else { return }
         ws.focusedColumnIndex = colIdx
         ws.columns[colIdx].selectWindow(windowId)
         registry.focusedId = windowId
-        workspaces[activeDisplayId] = ws
+        workspaces[targetDisplayId] = ws
         
         suppressFocusNotification(for: windowId, duration: 0.60)
         focusWindowProgrammatically(windowId)
@@ -2476,7 +2741,27 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
                 InteractionManager.shared.warpMouseIfNeeded(to: frame)
             }
         }
-        applyLayout(animated: true)
+        
+        let bounds = refreshScrollBounds(for: ws)
+        let centerOffset = layoutEngine.centerColumnOffset(
+            at: colIdx,
+            columns: ws.columns,
+            visibleWidth: bounds.usableWidth,
+            loopMode: bounds.loopEligible
+        )
+        let target = bounds.loopEligible ? centerOffset : min(centerOffset, bounds.maxOffset)
+        let currentOffset = activeViewportOffset(for: targetDisplayId)
+        if abs(target - currentOffset) > 1.0 {
+            updateTabBarOverlays(for: ws, refreshContent: true)
+            scrollController.scrollTo(
+                target: target,
+                maxOffset: bounds.maxOffset,
+                duration: settings.animationDuration,
+                initialVelocity: scrollController.currentVelocity
+            )
+        } else {
+            applyLayout(animated: true)
+        }
     }
 
     public func closeTab(windowId: WindowId, inColumnWithId columnId: UUID) {
@@ -2792,6 +3077,31 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
         workspaces[activeDisplayId] = updated
         
         TabMotionProfile.current.haptic(.alignment)
+        
+        let vis = updated.displayGeometry.visibleFrame
+        let isBuiltin = CGDisplayIsBuiltin(updated.displayGeometry.id) == 1
+        let totalWins = updated.columns.reduce(0) { $0 + $1.windowIds.count }
+        let collapseMargins = (settings.smartWindowMargins && totalWins <= 1) ||
+            (settings.disablePaddingOnBuiltinDisplay && isBuiltin)
+        let effectiveMargins = collapseMargins ? EdgeMargins.zero : settings.edgeMargins
+        let effectiveGap = (settings.smartWindowMargins && totalWins <= 1) ? 0.0 : CGFloat(settings.windowGap)
+        let topInset = settings.workspaceTabBarEnabled ? PureStripLayoutEngine.workspaceTabBarHeight : 0
+        let columnFrames = layoutEngine.columnScreenFrames(
+            columns: updated.columns,
+            viewportOffset: updated.viewportOffset,
+            visibleFrame: vis,
+            gap: effectiveGap,
+            margins: effectiveMargins,
+            topInset: topInset
+        )
+        if let targetFrame = columnFrames[columnId]?.frame {
+            observer.recordExpectedFrame(targetFrame, for: windowId, duration: 0.65)
+            GroupingPreviewOverlayController.shared.playDockingAnimation(
+                at: targetFrame,
+                colorHex: updated.columns[colIdx].customColorHex
+            )
+        }
+        
         focusWindowProgrammatically(windowId)
         applyLayout(animated: settings.enableTransitions)
         schedulePersistenceSave()
@@ -2910,6 +3220,32 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
         updateTabBarOverlays(for: ws)
         schedulePersistenceSave()
         diagnostics.log(category: "Tab", message: "Renamed tab group in column \(colIdx) to '\(newName ?? "")'")
+    }
+    
+    public func setTabColor(windowId: WindowId, inColumnWithId columnId: UUID, colorHex: String?) {
+        guard var ws = workspaces[activeDisplayId] else { return }
+        guard let colIdx = ws.columns.firstIndex(where: { $0.id == columnId }) else { return }
+        
+        ws.columns[colIdx].setCustomColor(colorHex, for: windowId)
+        workspaces[activeDisplayId] = ws
+        updateTabBarOverlays(for: ws)
+        schedulePersistenceSave()
+        diagnostics.log(category: "Tab", message: "Set tab color to '\(colorHex ?? "nil")' for window \(windowId) in column \(colIdx)")
+    }
+    
+    public func createNamedGroup(fromWindowId windowId: WindowId, inColumnWithId columnId: UUID, name: String?) {
+        guard var ws = workspaces[activeDisplayId] else { return }
+        guard ws.columns.contains(where: { $0.id == columnId && $0.windowIds.contains(windowId) }) else { return }
+        
+        guard let newColId = layoutEngine.createTabGroup(windowIds: [windowId], name: name, colorHex: nil, columns: &ws.columns) else { return }
+        ws.focusedColumnIndex = ws.columns.firstIndex(where: { $0.id == newColId })
+        registry.focusedId = windowId
+        workspaces[activeDisplayId] = ws
+        TabMotionProfile.current.haptic(.alignment)
+        focusWindowProgrammatically(windowId)
+        applyLayout(animated: settings.enableTransitions)
+        schedulePersistenceSave()
+        diagnostics.log(category: "Tab", message: "Created named tab group \(newColId) ('\(name ?? "")') from window \(windowId)")
     }
     
     public func setTabGroupColor(inColumnWithId columnId: UUID, colorHex: String?) {
@@ -3173,6 +3509,7 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
         let isFreeform = settings.freeformScroll || !settings.snapToColumn
         let effectiveLayoutMode: LayoutMode = settings.layoutMode
         let bounds = refreshScrollBounds(for: ws)
+        let topInset = settings.workspaceTabBarEnabled ? PureStripLayoutEngine.workspaceTabBarHeight : 0
         
         let computation = layoutEngine.computeLayout(
             columns: ws.columns,
@@ -3187,7 +3524,8 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
             isBuiltinDisplay: CGDisplayIsBuiltin(ws.displayGeometry.id) == 1,
             disablePaddingOnBuiltinDisplay: settings.disablePaddingOnBuiltinDisplay,
             smartWindowMargins: settings.smartWindowMargins,
-            loopMode: bounds.loopEligible
+            loopMode: bounds.loopEligible,
+            topInset: topInset
         )
         
         // Update Minimap HUD (strictly throttled & conditioned on user setting)
@@ -3195,13 +3533,14 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
             let activeTitle = registry.focusedId.flatMap { registry.get(windowId: $0)?.title } ?? ""
             let screen = cachedScreen(for: activeDisplayId)
             MinimapHUDController.shared.update(
-                columns: ws.columns,
+                columns: makeDialColumns(for: ws),
                 totalStripWidth: computation.totalStripWidth,
                 viewportOffset: ws.viewportOffset,
                 visibleWidth: ws.displayGeometry.visibleFrame.width,
                 focusedIndex: ws.focusedColumnIndex,
                 activeTitle: activeTitle,
-                screen: screen
+                screen: screen,
+                gap: bounds.gap
             )
         }
         
@@ -3257,6 +3596,7 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
         var columnsAdjusted = false
         for (idx, col) in effectiveWorkspace.columns.enumerated() where col.windowIds.count == 1 {
             let winId = col.windowIds[0]
+            if registry.get(windowId: winId)?.isFullScreen == true { continue }
             if let bundleId = NSRunningApplication(processIdentifier: winId.pid)?.bundleIdentifier,
                bundleId == "com.apple.Terminal" {
                 continue
@@ -3278,6 +3618,7 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
         let isBuiltin = CGDisplayIsBuiltin(effectiveWorkspace.displayGeometry.id) != 0
         let bounds = refreshScrollBounds(for: effectiveWorkspace)
         let effectiveGap = bounds.gap
+        let topInset = settings.workspaceTabBarEnabled ? PureStripLayoutEngine.workspaceTabBarHeight : 0
         let computation = layoutEngine.computeLayout(
             columns: effectiveWorkspace.columns,
             windows: registry.windowMap(),
@@ -3291,7 +3632,8 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
             isBuiltinDisplay: isBuiltin,
             disablePaddingOnBuiltinDisplay: settings.disablePaddingOnBuiltinDisplay,
             smartWindowMargins: settings.smartWindowMargins,
-            loopMode: bounds.loopEligible
+            loopMode: bounds.loopEligible,
+            topInset: topInset
         )
         
         let vis = effectiveWorkspace.displayGeometry.visibleFrame
@@ -3302,6 +3644,7 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
         // Order placements deterministically by column strip sequence so adjacent windows are always updated in strict sequence
         for col in effectiveWorkspace.columns {
             for winId in col.windowIds {
+                if registry.get(windowId: winId)?.isFullScreen == true { continue }
                 guard let targetFrame = computation.targetFrames[winId],
                       let ax = registry.getAXElement(windowId: winId) else { continue }
                 let cgId = registry.getCGWindowID(for: winId, ax: ax)
@@ -3361,31 +3704,55 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
     /// without re-tiling application windows.
     private func updateTabBarOverlays(for workspace: DisplayWorkspace, refreshContent: Bool = true) {
         let displayId = workspace.displayGeometry.id
-        guard !settings.disabledDisplayIds.contains(displayId),
-              workspace.columns.contains(where: { $0.showsTabBar }) else {
+        let isFocusedFullScreen = registry.focusedId.flatMap { registry.get(windowId: $0)?.isFullScreen } == true
+        let isFullScreenContext = spaceManager.isFullScreenSpace(activeSpaceId) || isFocusedFullScreen
+        guard !settings.disabledDisplayIds.contains(displayId), !isFullScreenContext else {
             TabBarOverlayController.shared.hideTabs(for: displayId)
+            WorkspaceTabBarController.shared.hide(for: displayId)
             return
         }
         
         let vis = workspace.displayGeometry.visibleFrame
+        let windowMap = refreshContent ? registry.windowMap() : [:]
+        if settings.workspaceTabBarEnabled {
+            if refreshContent {
+                WorkspaceTabBarController.shared.update(
+                    displayId: displayId,
+                    visibleFrame: vis,
+                    columns: workspace.columns,
+                    windows: windowMap,
+                    focusedColumnIndex: workspace.focusedColumnIndex ?? 0
+                )
+            }
+        } else {
+            WorkspaceTabBarController.shared.hide(for: displayId)
+        }
+        
+        guard workspace.columns.contains(where: { $0.showsTabBar }) else {
+            TabBarOverlayController.shared.hideTabs(for: displayId)
+            return
+        }
+        
         let isBuiltin = CGDisplayIsBuiltin(displayId) == 1
         let totalWins = workspace.columns.reduce(0) { $0 + $1.windowIds.count }
         let collapseMargins = (settings.smartWindowMargins && totalWins <= 1) ||
             (settings.disablePaddingOnBuiltinDisplay && isBuiltin)
         let effectiveMargins = collapseMargins ? EdgeMargins.zero : settings.edgeMargins
         let effectiveGap = (settings.smartWindowMargins && totalWins <= 1) ? 0.0 : CGFloat(settings.windowGap)
+        let topInset = settings.workspaceTabBarEnabled ? PureStripLayoutEngine.workspaceTabBarHeight : 0
         let primaryScreenHeight = NSScreen.screens.first?.frame.height ?? vis.maxY
         let columnFrames = layoutEngine.columnScreenFrames(
             columns: workspace.columns,
             viewportOffset: workspace.viewportOffset,
             visibleFrame: vis,
             gap: effectiveGap,
-            margins: effectiveMargins
+            margins: effectiveMargins,
+            topInset: topInset
         )
         
         TabBarOverlayController.shared.updateTabs(
             for: workspace.columns,
-            windows: registry.windowMap(),
+            windows: windowMap,
             visibleFrame: vis,
             displayId: displayId,
             primaryScreenHeight: primaryScreenHeight,
@@ -3523,6 +3890,7 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
             dragSuppressionTimer?.invalidate()
             dragSuppressionTimer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: false) { [weak self] _ in
                 DispatchQueue.main.async {
+                    guard (NSEvent.pressedMouseButtons & 1) == 0 else { return }
                     self?.handleMouseUp()
                 }
             }
@@ -3531,16 +3899,20 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
             var groupingTargetCol: WindowColumn? = nil
             var groupingTargetFrame: CGRect? = nil
             let draggedManaged = registry.get(windowId: windowId)
+            let primaryScreenHeight = NSScreen.screens.first?.frame.height ?? visibleFrame.maxY
+            let mouseLoc = NSEvent.mouseLocation
+            let cursorQuartz = CGPoint(x: mouseLoc.x, y: primaryScreenHeight - mouseLoc.y)
             let draggedCenter = CGPoint(x: newFrame.midX, y: newFrame.midY)
             
             for (idx, otherCol) in ws.columns.enumerated() {
                 guard otherCol.id != ws.columns[colIdx].id else { continue }
                 let otherColX = visibleFrame.minX + settings.edgeMargins.left + stripOffsets[idx] - ws.viewportOffset
+                let topInset = settings.workspaceTabBarEnabled ? PureStripLayoutEngine.workspaceTabBarHeight : 0
                 let otherColFrame = CGRect(
                     x: otherColX,
-                    y: visibleFrame.minY + settings.edgeMargins.top,
+                    y: visibleFrame.minY + topInset + settings.edgeMargins.top,
                     width: otherCol.width,
-                    height: max(100, visibleFrame.height - settings.edgeMargins.top - settings.edgeMargins.bottom)
+                    height: max(100, visibleFrame.height - topInset - settings.edgeMargins.top - settings.edgeMargins.bottom)
                 )
                 
                 guard otherColFrame.maxX > visibleFrame.minX + 40 && otherColFrame.minX < visibleFrame.maxX - 40 else { continue }
@@ -3554,13 +3926,19 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
                     }
                 }()
                 
-                guard isCompatible else { continue }
-                
-                let intersection = newFrame.intersection(otherColFrame)
-                let substantialOverlap = !intersection.isNull && (intersection.width >= min(120, otherCol.width * 0.35))
-                let centerContained = otherColFrame.contains(draggedCenter)
-                
-                if substantialOverlap || centerContained {
+                if InteractionManager.shared.shouldTriggerDragToGroup(
+                    draggedFrame: newFrame,
+                    targetFrame: otherColFrame,
+                    cursorPoint: cursorQuartz,
+                    isCrossAppAllowed: isCompatible,
+                    minimumOverlapFraction: 0.25
+                ) || InteractionManager.shared.shouldTriggerDragToGroup(
+                    draggedFrame: newFrame,
+                    targetFrame: otherColFrame,
+                    cursorPoint: draggedCenter,
+                    isCrossAppAllowed: isCompatible,
+                    minimumOverlapFraction: 0.25
+                ) {
                     groupingTargetCol = otherCol
                     groupingTargetFrame = otherColFrame
                     break
@@ -3573,7 +3951,8 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
                 GroupingPreviewOverlayController.shared.show(
                     targetFrame: targetFrame,
                     targetDisplayId: activeDisplayId,
-                    appName: targetAppName
+                    appName: targetAppName,
+                    groupColorHex: targetCol.customColorHex
                 )
             } else {
                 activeGroupingDropTargetColumnId = nil
@@ -3584,7 +3963,8 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
             
             // Magnetic Snapping and Adhesion: adjacent windows remain together,
             // and windows snap together when brought closer!
-            if settings.edgeSnapping {
+            // Skip magnetic snapping while a drag-to-group drop target is active.
+            if settings.edgeSnapping && activeGroupingDropTargetColumnId == nil {
                 var effectiveFrame = newFrame
                 
                 // 1. Distance-based magnetic snap when brought closer to candidate windows
@@ -3685,6 +4065,7 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
                 
                 controller.withAtomicScreenUpdates {
                     for nextWinId in ws.columns[colIdx + 1].windowIds {
+                        if registry.get(windowId: nextWinId)?.isFullScreen == true { continue }
                         registry.update(windowId: nextWinId) {
                             $0.preferredWidth = adjustedNextWidth
                             $0.frame = nextFrame
@@ -3736,6 +4117,7 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
                 
                 controller.withAtomicScreenUpdates {
                     for prevWinId in ws.columns[colIdx - 1].windowIds {
+                        if registry.get(windowId: prevWinId)?.isFullScreen == true { continue }
                         registry.update(windowId: prevWinId) {
                             $0.preferredWidth = clampedPrevWidth
                             $0.frame = prevFrame
@@ -3754,7 +4136,9 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
                     $0.frame = pinnedFrame
                     $0.preferredWidth = clampedColWidth
                 }
-                if let ax = registry.getAXElement(windowId: windowId) {
+                if registry.get(windowId: windowId)?.isFullScreen != true,
+                   let ax = registry.getAXElement(windowId: windowId) {
+                    observer.recordExpectedFrame(pinnedFrame, for: windowId, duration: 0.65)
                     controller.setFrameAsync(element: ax, frame: pinnedFrame, windowId: windowId)
                 }
             }
@@ -3770,14 +4154,16 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
         if settings.showMinimapHUD {
             let activeTitle = registry.get(windowId: windowId)?.title ?? ""
             let screen = cachedScreen(for: activeDisplayId)
+            let bounds = scrollBounds(for: ws)
             MinimapHUDController.shared.update(
-                columns: ws.columns,
+                columns: makeDialColumns(for: ws),
                 totalStripWidth: layoutEngine.totalStripWidth(columns: ws.columns),
                 viewportOffset: ws.viewportOffset,
                 visibleWidth: ws.displayGeometry.visibleFrame.width,
                 focusedIndex: colIdx,
                 activeTitle: activeTitle,
-                screen: screen
+                screen: screen,
+                gap: bounds.gap
             )
         }
         
@@ -3785,6 +4171,21 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
         diagnostics.log(category: "Reconcile", message: "Seamlessly adjusted adjacent edge for column \(colIdx)")
     }
     
+    private func makeDialColumns(for ws: DisplayWorkspace) -> [DialColumnInfo] {
+        ws.columns.map { col in
+            let winId = col.activeWindowId ?? col.windowIds.first
+            let win = winId.flatMap { registry.get(windowId: $0) }
+            return DialColumnInfo(
+                id: col.id,
+                width: col.width,
+                windowCount: col.windowIds.count,
+                title: win?.title ?? "",
+                appName: win?.appName ?? "",
+                bundleIdentifier: win?.bundleIdentifier ?? ""
+            )
+        }
+    }
+
     public func applyScrollDelta(_ delta: CGFloat) {
         guard let ws = workspaces[activeDisplayId] else { return }
         let bounds = refreshScrollBounds(for: ws)
@@ -3829,17 +4230,21 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
         guard newSpaceId != activeSpaceId else { return }
         diagnostics.log(category: "Space", message: "Switching from Space \(activeSpaceId) to Space \(newSpaceId) on display \(displayId)")
         
-        // Save state of current active strip
-        if let currentWs = workspaces[activeDisplayId] {
+        // Save state of current active strip (including live scroll offset)
+        if var currentWs = workspaces[activeDisplayId] {
+            currentWs.viewportOffset = activeViewportOffset(for: activeDisplayId)
+            workspaces[activeDisplayId] = currentWs
             spaceWorkspaces[currentWorkspaceKey] = currentWs
         }
+        recordLastNormalSpaceIfNeeded()
         
         activeSpaceId = newSpaceId
         let targetKey = currentWorkspaceKey
+        recordLastNormalSpaceIfNeeded()
         
+        var needsReconcile = false
         if let existingWs = spaceWorkspaces[targetKey], !existingWs.columns.isEmpty {
             workspaces[activeDisplayId] = existingWs
-            applyLayout(animated: false)
         } else if let saved = persistence.load()?.spaces[targetKey.storageKey],
                   !saved.columns.isEmpty,
                   let display = displayManager.activeDisplays.first(where: { $0.id == activeDisplayId }) {
@@ -3855,16 +4260,20 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
             ws.viewportOffset = restored.savedViewportOffset
             workspaces[activeDisplayId] = ws
             spaceWorkspaces[targetKey] = ws
-            applyLayout(animated: false)
         } else if let display = displayManager.activeDisplays.first(where: { $0.id == activeDisplayId }) {
             let ws = DisplayWorkspace(displayGeometry: display)
             workspaces[activeDisplayId] = ws
             spaceWorkspaces[targetKey] = ws
-            applyLayout(animated: false)
-            reconcileUnmanagedWindows()
+            needsReconcile = true
         }
         
-        if workspaces[activeDisplayId]?.columns.isEmpty == true {
+        if let targetWs = workspaces[activeDisplayId] {
+            activeViewportOffsets[activeDisplayId] = targetWs.viewportOffset
+            scrollController.setOffset(targetWs.viewportOffset, maxOffset: refreshScrollBounds(for: targetWs).maxOffset)
+        }
+        applyLayout(animated: false)
+        
+        if needsReconcile || workspaces[activeDisplayId]?.columns.isEmpty == true {
             reconcileUnmanagedWindows()
         }
     }
@@ -3919,6 +4328,7 @@ public final class WorkspaceManager: ObservableObject, MouseStateKeeperDelegate 
 extension WorkspaceManager {
     public func mouseStateDidBeginDragging(windowId: WindowId) {
         activelyDraggingWindowId = windowId
+        scrollController.cancelAnimation()
     }
     
     public func mouseStateDidEndDragging(windowId: WindowId, initialFrame: CGRect) {

@@ -1,0 +1,10 @@
+== POC 08 background removal (Apple Vision, macOS 14+ APIs) ==
+macOS Version 27.0.1 (Build 26A434)
+--- image: PictureBook2015_3DD363EC-7133-4BB3-A30B-4044D53F5144.png
+   size 648x509
+   foreground mask: no observation after 114 ms (no salient subject detected)
+   person segmentation: mask=2016x1512 in 92 ms
+--- image: Big Sur Coastline.heic
+   size 356x356
+   foreground mask: no observation after 20 ms (no salient subject detected)
+   person segmentation: mask=2016x1512 in 44 ms

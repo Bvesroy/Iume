@@ -272,6 +272,20 @@ public struct MinimapSpectrumView: View {
 
             Spacer(minLength: 8)
 
+            let targetIdx = hoveredIndex ?? state.focusedIndex
+            if drag == nil, state.columns.indices.contains(targetIdx) {
+                HUDColumnActionBar(
+                    index: targetIdx,
+                    totalCount: state.columns.count,
+                    title: state.columns[targetIdx].appName,
+                    onFocus: { controller.selectColumn(targetIdx) },
+                    onShiftLeft: { controller.shiftColumnLeft(at: targetIdx) },
+                    onShiftRight: { controller.shiftColumnRight(at: targetIdx) },
+                    onMinimize: { controller.minimizeColumn(at: targetIdx) },
+                    onClose: { controller.closeColumn(at: targetIdx) }
+                )
+            }
+
             HUDCounter(
                 index: drag?.insertion ?? state.focusedIndex,
                 count: state.columns.count,
