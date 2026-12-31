@@ -8,12 +8,16 @@ final class SettingsMemoryTests: XCTestCase {
     
     override func setUp() {
         super.setUp()
-        fixture = IsolatedSettingsFixture()
+        MainActor.assumeIsolated {
+            fixture = IsolatedSettingsFixture()
+        }
     }
     
     override func tearDown() {
-        fixture.cleanup()
-        fixture = nil
+        MainActor.assumeIsolated {
+            fixture.cleanup()
+            fixture = nil
+        }
         super.tearDown()
     }
     
