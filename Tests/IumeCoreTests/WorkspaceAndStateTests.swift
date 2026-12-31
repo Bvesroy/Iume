@@ -464,6 +464,7 @@ struct ScrollControllerTests {
     @Test("Seamless 2-finger horizontal scroll detection")
     func testHorizontalIntentDetection() {
         let scrollController = ScrollController()
+        scrollController.setOffset(0, maxOffset: 1200)
         let settings = SettingsStore.shared
         settings.scrollTriggerMode = .seamlessHorizontal
         
@@ -483,6 +484,7 @@ struct ScrollControllerTests {
     @Test("Option modifier mode respects user configuration")
     func testOptionModifierMode() {
         let scrollController = ScrollController()
+        scrollController.setOffset(0, maxOffset: 1200)
         let settings = SettingsStore.shared
         settings.scrollTriggerMode = .withOption
         
@@ -584,8 +586,16 @@ struct ScrollControllerTests {
         let scrollController = ScrollController()
         let settings = SettingsStore.shared
         let previousFreeze = settings.freezeOnRelease
+        let previousSnap = settings.snapToColumn
+        let previousFreeform = settings.freeformScroll
         settings.freezeOnRelease = false
-        defer { settings.freezeOnRelease = previousFreeze }
+        settings.snapToColumn = true
+        settings.freeformScroll = false
+        defer {
+            settings.freezeOnRelease = previousFreeze
+            settings.snapToColumn = previousSnap
+            settings.freeformScroll = previousFreeform
+        }
         scrollController.setOffset(0, maxOffset: 2000)
         
         var settleRequested = false
@@ -625,8 +635,16 @@ struct ScrollControllerTests {
         let scrollController = ScrollController()
         let settings = SettingsStore.shared
         let previousFreeze = settings.freezeOnRelease
+        let previousSnap = settings.snapToColumn
+        let previousFreeform = settings.freeformScroll
         settings.freezeOnRelease = false
-        defer { settings.freezeOnRelease = previousFreeze }
+        settings.snapToColumn = true
+        settings.freeformScroll = false
+        defer {
+            settings.freezeOnRelease = previousFreeze
+            settings.snapToColumn = previousSnap
+            settings.freeformScroll = previousFreeform
+        }
         scrollController.setOffset(0, maxOffset: 3000)
         
         var t = CACurrentMediaTime()
@@ -652,8 +670,16 @@ struct ScrollControllerTests {
         let scrollController = ScrollController()
         let settings = SettingsStore.shared
         let previousFreeze = settings.freezeOnRelease
+        let previousSnap = settings.snapToColumn
+        let previousFreeform = settings.freeformScroll
         settings.freezeOnRelease = false
-        defer { settings.freezeOnRelease = previousFreeze }
+        settings.snapToColumn = true
+        settings.freeformScroll = false
+        defer {
+            settings.freezeOnRelease = previousFreeze
+            settings.snapToColumn = previousSnap
+            settings.freeformScroll = previousFreeform
+        }
         scrollController.setOffset(0, maxOffset: 2000)
         
         var t = CACurrentMediaTime()
@@ -678,8 +704,16 @@ struct ScrollControllerTests {
         let scrollController = ScrollController()
         let settings = SettingsStore.shared
         let previousFreeze = settings.freezeOnRelease
+        let previousSnap = settings.snapToColumn
+        let previousFreeform = settings.freeformScroll
         settings.freezeOnRelease = false
-        defer { settings.freezeOnRelease = previousFreeze }
+        settings.snapToColumn = true
+        settings.freeformScroll = false
+        defer {
+            settings.freezeOnRelease = previousFreeze
+            settings.snapToColumn = previousSnap
+            settings.freeformScroll = previousFreeform
+        }
         scrollController.setOffset(0, maxOffset: 3000)
         
         var t = CACurrentMediaTime()
@@ -1185,6 +1219,7 @@ struct FreeformScrollingAndSettleStabilityTests {
         ws.focusedColumnIndex = 1
         wsManager.setWorkspace(ws, for: 100)
         wsManager.setActiveDisplayId(100)
+        wsManager.scrollController.setOffset(412.0, maxOffset: 2000)
         
         // applyLayout must keep viewportOffset exactly at 412.0 without animating to column boundaries
         wsManager.applyLayout(animated: false)
