@@ -159,11 +159,39 @@ NOTARIZED=false
 echo "=== Verifying Code Signature ($SIGNING_MODE) ==="
 codesign --verify --deep --strict "$APP_DIR"
 
+echo "=== Verifying Packaged Bundle Structure & Launch Smoke Test ==="
+plutil -lint "$CONTENTS_DIR/Info.plist"
+file "$MACOS_DIR/Iume" | grep -q "Mach-O"
+
+SMOKE_LOG="$(mktemp)"
+"$MACOS_DIR/Iume" >"$SMOKE_LOG" 2>&1 &
+SMOKE_PID=$!
+sleep 2
+if kill -0 "$SMOKE_PID" 2>/dev/null; then
+    kill "$SMOKE_PID" 2>/dev/null || true
+    wait "$SMOKE_PID" 2>/dev/null || true
+    echo "Launch smoke test: process stayed alive for 2s."
+else
+    wait "$SMOKE_PID" 2>/dev/null || true
+    echo "Launch smoke test: process exited within 2s (expected on headless runner without WindowServer)."
+fi
+if grep -qE "^dyld(\[.*\])?:" "$SMOKE_LOG"; then
+    echo "ERROR: Dynamic linker failure during launch smoke test:" >&2
+    cat "$SMOKE_LOG" >&2
+    rm -f "$SMOKE_LOG"
+    exit 1
+fi
+rm -f "$SMOKE_LOG"
+
 echo "=== Packaging CI Artifacts ==="
 mkdir -p "$OUTPUT_DIR"
 OUTPUT_DIR_ABS="$(cd "$OUTPUT_DIR" && pwd)"
 
-ZIP_NAME="Iume-${CONFIG}-macOS.zip"
+if [ "$CONFIG" = "release" ]; then
+    ZIP_NAME="Iume.app.zip"
+else
+    ZIP_NAME="Iume-${CONFIG}.app.zip"
+fi
 ZIP_PATH="$OUTPUT_DIR_ABS/$ZIP_NAME"
 rm -f "$ZIP_PATH"
 (cd "$BUNDLE_DIR" && zip -r -y -q "$ZIP_PATH" "$APP_NAME")

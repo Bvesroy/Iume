@@ -234,8 +234,13 @@ jobs:
             --test-report dist/test-report.txt
 
           for cfg in debug release; do
+            if [ "$cfg" = "release" ]; then
+              zip_name="Iume.app.zip"
+            else
+              zip_name="Iume-${cfg}.app.zip"
+            fi
             for required in \
-              "dist/${cfg}/Iume-${cfg}-macOS.zip" \
+              "dist/${cfg}/${zip_name}" \
               "dist/${cfg}/build-metadata.json" \
               "dist/${cfg}/test-report.txt" \
               "dist/${cfg}/SHA256SUMS.txt"; do
@@ -251,7 +256,7 @@ jobs:
         with:
           name: iume-debug-${{ env.SHORT_SHA }}
           path: |
-            dist/debug/Iume-debug-macOS.zip
+            dist/debug/Iume-debug.app.zip
             dist/debug/build-metadata.json
             dist/debug/test-report.txt
             dist/debug/SHA256SUMS.txt
@@ -263,7 +268,7 @@ jobs:
         with:
           name: iume-release-${{ env.SHORT_SHA }}
           path: |
-            dist/release/Iume-release-macOS.zip
+            dist/release/Iume.app.zip
             dist/release/build-metadata.json
             dist/release/test-report.txt
             dist/release/SHA256SUMS.txt
