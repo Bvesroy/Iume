@@ -116,12 +116,14 @@ On macOS 14 Sonoma, macOS 15 Sequoia, and macOS 26, TCC binds Accessibility trus
 
 To package locally with `scripts/package.sh`, create a persistent code-signing certificate named `Iume Local Signer` once in **Keychain Access > Certificate Assistant > Create Certificate** (Certificate Type: Code Signing, login keychain), or install a `Developer ID Application` certificate.
 
-### Remote CI Packaging (`scripts/package-ci.sh`)
+### Remote CI Packaging & Artifact Provenance (`scripts/package-ci.sh`)
 
 `scripts/package-ci.sh` supports `--config <debug|release>` (default `release`), `--skip-build`, `--output-dir <dir>` (default `dist/<config>`), and `--test-report <path>`.
 
 - When a `Developer ID Application` certificate is present in the runner keychain, it signs with `SIGNING_MODE="developer-id"`.
-- Otherwise, it signs with `SIGNING_MODE="ad-hoc-ci"` (`--sign -`) and records `signing_mode` and `"notarized": false` in `build-metadata.json`.
+- Otherwise, it signs with `SIGNING_MODE="ad-hoc-ci"` (`--sign -`).
+- Release runs emit `dist/release/Iume.app.zip`, and debug runs emit `dist/debug/Iume-debug.app.zip` (alongside `build-metadata.json`, optional test report, and `SHA256SUMS.txt`).
+- **Artifact provenance (`build-metadata.json` & `SHA256SUMS.txt`)**: Every CI artifact set includes `build-metadata.json` recording the exact `commit_sha` (from `git rev-parse HEAD`), `branch`, `config` (`release` or `debug`), `macos_version`, `xcode_version`, `swift_version`, `sdk_version`, `signing_mode`, `"notarized": false`, and `built_at_utc`. `SHA256SUMS.txt` records SHA-256 digests for `Iume.app.zip` (or `Iume-debug.app.zip`), `build-metadata.json`, and any included test report so downloaded bundles can be traced to a specific commit and verified before installation.
 
 ### Explicit Security & Notarization Policy
 
@@ -147,25 +149,32 @@ gh run download <run-id> -n iume-release-<short_sha> -D ./iume-release-<short_sh
 cd ./iume-release-<short_sha>
 ```
 
-Verify the SHA-256 checksums and inspect `build-metadata.json` (`config`, `signing_mode`, `notarized`):
+Verify the SHA-256 checksums and inspect `build-metadata.json` (`commit_sha`, `branch`, `config`, `signing_mode`, `notarized`, and `built_at_utc`) to confirm artifact provenance before installing:
 
 ```bash
 shasum -a 256 -c SHA256SUMS.txt
 cat build-metadata.json
 ```
 
-### Step 2: Extract and Install into `/Applications`
+*(For debug CI builds, substitute the debug artifact name and extract `Iume-debug.app.zip` in place of `Iume.app.zip` in the steps below.)*
 
-Unpack the zip archive with `ditto` (to preserve bundle permissions and symlinks), verify `Iume.app` extracted cleanly, and only then replace `/Applications/Iume.app`:
+### Step 2: Back Up Any Existing Install, Extract, and Install into `/Applications`
+
+If `/Applications/Iume.app` is already installed, back it up outside `/Applications` first (see [Rollback Procedure](#rollback-procedure) below) so you can restore it cleanly if needed. Then unpack `Iume.app.zip` (or `Iume-debug.app.zip`) with `ditto` (preserving bundle permissions and symlinks), verify `Iume.app` extracted cleanly, and replace `/Applications/Iume.app`:
 
 ```bash
+if [ -d /Applications/Iume.app ]; then
+  rm -rf ~/Iume.app.backup
+  ditto /Applications/Iume.app ~/Iume.app.backup
+fi
+
 ditto -x -k Iume.app.zip ./extracted
 test -d ./extracted/Iume.app
 rm -rf /Applications/Iume.app
 ditto ./extracted/Iume.app /Applications/Iume.app
 ```
 
-> Installing into `/Applications/Iume.app` keeps the bundle path stable for macOS TCC permission grants.
+> Installing into `/Applications/Iume.app` keeps the bundle path stable for macOS TCC permission grants, while storing the backup outside `/Applications` prevents LaunchServices from registering duplicate `com.iume.Iume` bundles.
 
 ### Step 3: Clear Quarantine & Handle Gatekeeper (`ad-hoc-ci` / Un-notarized Builds)
 
@@ -183,13 +192,53 @@ codesign --force --options runtime \
   --sign "Iume Local Signer" /Applications/Iume.app
 ```
 
-### Step 4: First Launch & Granting Permissions
+### Step 4: First Launch, Permissions, and Basic Operation
 
 1. Launch the app:
    - Right-click `/Applications/Iume.app` in Finder and choose **Open** (or run `open /Applications/Iume.app` after `xattr -cr`).
    - If macOS Gatekeeper still blocks launch, open **System Settings > Privacy & Security**, scroll to the Security section, and click **Open Anyway**.
-2. Because `LSUIElement` is `true`, Iume runs without a Dock icon; look for it in the menu bar and follow the onboarding / permission prompts.
+2. Because `LSUIElement` is `true`, Iume runs as a menu-bar agent without a Dock icon; confirm the Iume menu bar icon appears (or check `pgrep -x Iume`) and follow the onboarding / permission prompts.
 3. Grant requested permissions in **System Settings > Privacy & Security**:
    - **Accessibility**: Required so Iume can position, size, and navigate desktop windows.
    - **Screen & System Audio Recording**: Required for live window previews and thumbnails (`NSScreenCaptureUsageDescription`).
    - **Automation** (if prompted): Required for Apple Events window strip organization (`NSAppleEventsUsageDescription`).
+4. Verify basic operation: once permissions are granted, open the Iume menu bar menu or trigger window-strip navigation across open desktop windows to confirm window positioning and live previews respond without errors.
+
+### Rollback Procedure
+
+If a newly installed build fails to launch, crashes, or misbehaves after replacement, revert to your prior installation:
+
+1. **Ensure you have a pre-upgrade backup**: Before replacing `/Applications/Iume.app`, preserve the working bundle outside `/Applications` (as shown in Step 2):
+
+   ```bash
+   ditto /Applications/Iume.app ~/Iume.app.backup
+   ```
+
+2. **Restore the backup or a previous known-good `Iume.app.zip`**:
+   - Quit any running `Iume` process first (`pkill -x Iume || true`).
+   - If restoring from your local backup:
+
+     ```bash
+     rm -rf /Applications/Iume.app
+     ditto ~/Iume.app.backup /Applications/Iume.app
+     ```
+
+   - Or, if restoring from a previous known-good CI `Iume.app.zip` (after verifying its `SHA256SUMS.txt` and `build-metadata.json`):
+
+     ```bash
+     rm -rf ./rollback-extracted
+     ditto -x -k /path/to/previous/Iume.app.zip ./rollback-extracted
+     test -d ./rollback-extracted/Iume.app
+     rm -rf /Applications/Iume.app
+     ditto ./rollback-extracted/Iume.app /Applications/Iume.app
+     xattr -cr /Applications/Iume.app
+     ```
+
+3. **Reset Accessibility TCC state if permissions fail or loop**: Switching between different signing identities or `ad-hoc-ci` `cdhash` values can leave macOS Accessibility trust stale. Clear the TCC entry for `com.iume.Iume` and re-grant it on next launch:
+
+   ```bash
+   tccutil reset Accessibility com.iume.Iume
+   open /Applications/Iume.app
+   ```
+
+   Then re-enable **Iume** under **System Settings > Privacy & Security > Accessibility**.
