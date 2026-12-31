@@ -42,16 +42,14 @@ Verify:
 - `signing_mode` and `notarized` (`false` for CI artifacts) match expectations.
 
 ### 2.3 Unzip `Iume.app` and Install to `/Applications`
-1. Extract the bundle using `ditto` so bundle symlinks and permissions are preserved (for debug builds, use `Iume-debug.app.zip`):
+1. Extract the bundle using `ditto` and move/copy `Iume.app` into `/Applications/Iume.app` only after extraction succeeds (required by `PermissionManager.isInstalledInApplications` and to avoid macOS `AppTranslocation`; for debug builds, use `Iume-debug.app.zip`):
    ```bash
-   ditto -x -k Iume.app.zip ./extracted-app/
-   test -d ./extracted-app/Iume.app
-   ```
-2. Move/copy `Iume.app` into `/Applications/Iume.app` only after extraction succeeds (required by `PermissionManager.isInstalledInApplications` and to avoid macOS `AppTranslocation`):
-   ```bash
-   pkill -9 -x Iume 2>/dev/null || true
-   rm -rf /Applications/Iume.app
-   ditto ./extracted-app/Iume.app /Applications/Iume.app
+   set -euo pipefail
+   ditto -x -k Iume.app.zip ./extracted-app/ && \
+     test -d ./extracted-app/Iume.app && \
+     (pkill -9 -x Iume 2>/dev/null || true) && \
+     rm -rf /Applications/Iume.app && \
+     ditto ./extracted-app/Iume.app /Applications/Iume.app
    ```
 3. Because CI builds have `notarized: false`, clear quarantine attributes if Gatekeeper blocks launch (or re-sign locally with a persistent `Iume Local Signer` / `Developer ID Application` certificate per `scripts/package.sh` if testing repeated builds without resetting TCC):
    ```bash
@@ -91,7 +89,7 @@ Mark each item **Pass**, **Fail**, or **N/A** during live execution on the test 
 | **RMA-11**<br>Floating panel focus & positioning | **Purpose:** Verify non-activating overlays float without stealing typing focus.<br>**Prerequisites:** Accessibility ON; editor/terminal focused. | 1. Open Minimap HUD, Launch Control, `⌃⌥O`, `⌃⌥/`, and `⌃⌥B` while typing.<br>2. Switch Spaces. | **Expected:** Non-activating `NSPanel`s float within `visibleFrame` (`canJoinAllSpaces`), do not steal focus, and dismiss cleanly.<br>**Pass:** Zero unintended focus theft or clipping.<br>**Fail:** Typing interrupted or panel clipped off-screen. | **Evidence:** Screenshot of panels over editor.<br>**On Failure:** Note which panel stole focus or clipped. | `[ ] Pass`<br>`[ ] Fail`<br>`[ ] N/A`<br>Notes: |
 | **RMA-12**<br>Folder hover & nested drag | **Purpose:** Verify Finder spring-loaded folder hover and HUD orb/tab drag.<br>**Prerequisites:** Accessibility ON; Finder with nested folders + Minimap HUD visible. | 1. Drag a Finder file over a folder until it springs open.<br>2. Drag a Minimap HUD orb to reorder columns.<br>3. Tear off a tab from a tab bar. | **Expected:** Finder spring-loading works unobstructed; HUD orb drag reorders columns; tab tear-off detaches cleanly.<br>**Pass:** Native Finder drag + HUD/tab drags work.<br>**Fail:** Finder drag interrupted or HUD reorder corrupts strip. | **Evidence:** Short screen recording.<br>**On Failure:** Note whether failure was in Finder or HUD. | `[ ] Pass`<br>`[ ] Fail`<br>`[ ] N/A`<br>Notes: |
 | **RMA-13**<br>Six visual themes | **Purpose:** Verify HUD visual styles and macOS Light/Dark appearance updates. *(Baseline ships 10 `MinimapHUDStyle` styles rather than 6 themes.)*<br>**Prerequisites:** Accessibility ON; Settings → Appearance open. | 1. Cycle through shipped HUD Instrument styles.<br>2. Toggle macOS Light / Dark mode.<br>3. Relaunch Iume. | **Expected:** Glass chrome, contrast, and focus borders update live without clipping and persist across relaunch.<br>**Pass:** Clean rendering and persistence.<br>**Fail:** Visual clipping, unreadable contrast, or reset on relaunch. | **Evidence:** Screenshots in Light and Dark mode.<br>**On Failure:** Note style name and macOS appearance. | `[ ] Pass`<br>`[ ] Fail`<br>`[ ] N/A`<br>Notes: |
-| **RMA-14**<br>Join Windows | **Purpose:** Verify same-app grouping, drag-to-group preview, tab/stack toggle, detach, and ungroup.<br>**Prerequisites:** Accessibility ON; 2+ Finder or Terminal windows open. | 1. Press `⌃⌥T` (group) and `⌃⌥⌘T` (group all).<br>2. Drag a window onto another column.<br>3. Toggle Tab vs Stack (`⌃⌥⇧T`), detach (`⌃⌥⌘D`), and ungroup (`⌃⌥⇧U`). | **Expected:** `GroupingPreviewOverlayController` appears on drag; tabs/stacks switch cleanly; detach/ungroup restore independent columns.<br>**Pass:** All transitions preserve windows and state.<br>**Fail:** Lost window, missing preview, or broken tab switch. | **Evidence:** Screenshots of tabbed + stacked column.<br>**On Failure:** Record app name and transition step. | `[ ] Pass`<br>`[ ] Fail`<br>`[ ] N/A`<br>Notes: |
+| **RMA-14**<br>Join Windows | **Purpose:** Verify same-app grouping, drag-to-group preview, tab/stack toggle, detach, and ungroup.<br>**Prerequisites:** Accessibility ON; 2+ Finder or Terminal windows open. | 1. Open Menu Bar → **Tabs → Group Same-App Windows** (or press `⌃⌥⌘T` to group all same-app windows; note `⌃⌥T` toggles float).<br>2. Drag a window onto another column.<br>3. Toggle Tab vs Stack (`⌃⌥⇧T`), detach (`⌃⌥⌘D`), and ungroup (`⌃⌥⇧U`). | **Expected:** `GroupingPreviewOverlayController` appears on drag; tabs/stacks switch cleanly; detach/ungroup restore independent columns.<br>**Pass:** All transitions preserve windows and state.<br>**Fail:** Lost window, missing preview, or broken tab switch. | **Evidence:** Screenshots of tabbed + stacked column.<br>**On Failure:** Record app name and transition step. | `[ ] Pass`<br>`[ ] Fail`<br>`[ ] N/A`<br>Notes: |
 | **RMA-15**<br>Undo and file recovery | **Purpose:** Verify Stop & Restore, layout/settings persistence across relaunch, and any Frame Undo / File Recovery. *(Per-window Frame Undo & File Recovery are not in baseline.)*<br>**Prerequisites:** Accessibility ON; 3+ tiled windows. | 1. Run **Stop & Restore** (`⌥⇧S`).<br>2. Re-tile, force-quit Iume, and relaunch.<br>3. Check if `⌃⌥⌫` Frame Undo exists. | **Expected:** `⌥⇧S` restores pre-tiling frames; relaunch restores columns/widths/settings atomically.<br>**Pass:** Restore + relaunch persistence succeed (`N/A` for unimplemented Frame Undo/File Recovery).<br>**Fail:** Windows not restored or layout lost on relaunch. | **Evidence:** Pre/post relaunch diagnostics dump.<br>**On Failure:** Attach `~/Library/Application Support/Iume/` state summary. | `[ ] Pass`<br>`[ ] Fail`<br>`[ ] N/A`<br>Notes: |
 
 ---

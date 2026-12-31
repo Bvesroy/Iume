@@ -163,15 +163,20 @@ cat build-metadata.json
 If `/Applications/Iume.app` is already installed, back it up outside `/Applications` first (see [Rollback Procedure](#rollback-procedure) below) so you can restore it cleanly if needed. Then unpack `Iume.app.zip` (or `Iume-debug.app.zip`) with `ditto` (preserving bundle permissions and symlinks), verify `Iume.app` extracted cleanly, and replace `/Applications/Iume.app`:
 
 ```bash
+set -euo pipefail
 if [ -d /Applications/Iume.app ]; then
-  rm -rf ~/Iume.app.backup
-  ditto /Applications/Iume.app ~/Iume.app.backup
+  BACKUP_TMP="$(mktemp -d "${TMPDIR:-/tmp}/iume-backup.XXXXXX")"
+  ditto /Applications/Iume.app "$BACKUP_TMP/Iume.app" && \
+    test -d "$BACKUP_TMP/Iume.app" && \
+    rm -rf ~/Iume.app.backup && \
+    mv "$BACKUP_TMP/Iume.app" ~/Iume.app.backup && \
+    rmdir "$BACKUP_TMP"
 fi
 
-ditto -x -k Iume.app.zip ./extracted
-test -d ./extracted/Iume.app
-rm -rf /Applications/Iume.app
-ditto ./extracted/Iume.app /Applications/Iume.app
+ditto -x -k Iume.app.zip ./extracted && \
+  test -d ./extracted/Iume.app && \
+  rm -rf /Applications/Iume.app && \
+  ditto ./extracted/Iume.app /Applications/Iume.app
 ```
 
 > Installing into `/Applications/Iume.app` keeps the bundle path stable for macOS TCC permission grants, while storing the backup outside `/Applications` prevents LaunchServices from registering duplicate `com.iume.Iume` bundles.
