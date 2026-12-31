@@ -108,7 +108,7 @@ Iume separates local developer signing (strictly persistent to protect macOS TCC
 | **Fallback When Missing** | **Fails immediately** (exit code `1`); refuses ad-hoc signing | Falls back to `ad-hoc-ci` (`codesign --sign -`) |
 | **Signing Flags** | `--force --options runtime --entitlements Resources/Iume.entitlements` | `--force --options runtime --entitlements Resources/Iume.entitlements` |
 | **Verification** | `codesign --verify --deep --strict --verbose=2` (+ `spctl` check if installed to `/Applications`) | `codesign --verify --deep --strict` |
-| **Outputs** | `.build/bundle/Iume.app`, `dist/Iume-macOS.zip`, `dist/Iume-macOS.dmg` (if `hdiutil` exists), `.sha256` files, plus optional install to `/Applications/Iume.app` | `.build/bundle-<config>/Iume.app`, `Iume-<config>-macOS.zip`, `build-metadata.json`, optional test report, `SHA256SUMS.txt` |
+| **Outputs** | `.build/bundle/Iume.app`, `dist/Iume-macOS.zip`, `dist/Iume-macOS.dmg` (if `hdiutil` exists), `.sha256` files, plus optional install to `/Applications/Iume.app` | `.build/bundle-<config>/Iume.app`, `Iume.app.zip` (release) / `Iume-debug.app.zip` (debug), `build-metadata.json`, optional test report, `SHA256SUMS.txt` |
 
 ### Why Local Packaging Refuses Ad-Hoc Signing
 
@@ -156,10 +156,11 @@ cat build-metadata.json
 
 ### Step 2: Extract and Install into `/Applications`
 
-Unpack the zip archive with `ditto` (to preserve bundle permissions and symlinks) and move `Iume.app` into `/Applications`:
+Unpack the zip archive with `ditto` (to preserve bundle permissions and symlinks), verify `Iume.app` extracted cleanly, and only then replace `/Applications/Iume.app`:
 
 ```bash
-ditto -x -k Iume-release-macOS.zip ./extracted
+ditto -x -k Iume.app.zip ./extracted
+test -d ./extracted/Iume.app
 rm -rf /Applications/Iume.app
 ditto ./extracted/Iume.app /Applications/Iume.app
 ```

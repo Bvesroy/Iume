@@ -235,8 +235,8 @@ For each configuration (`debug` and `release`), `scripts/package-ci.sh` performs
 - **Bundle Construction**: Assembles `.build/bundle-<config>/Iume.app` containing `Contents/MacOS/Iume`, `Contents/Info.plist`, `Contents/Resources/AppIcon.icns` (when present), and `Contents/PkgInfo` (`APPL????`).
 - **Code Signing & Verification**: Clears extended attributes (`xattr -cr`), signs with a `Developer ID Application` identity if available (`signing_mode: "developer-id"`) or falls back to CI ad-hoc runtime signing (`signing_mode: "ad-hoc-ci"`, `codesign --force --options runtime --entitlements Resources/Iume.entitlements --sign -`), and validates with `codesign --verify --deep --strict`.
 - **Archive, Metadata & Checksums (`dist/<config>/`)**:
-  - `Iume-<config>-macOS.zip`
+  - `Iume.app.zip` (release) / `Iume-debug.app.zip` (debug)
   - `build-metadata.json` (recording `commit_sha`, `branch`, `config`, `macos_version`, `xcode_version`, `swift_version`, `sdk_version`, `signing_mode`, `notarized`, and `built_at_utc`)
-  - Copied test report (`swift-test.log` when `--test-report` is supplied)
+  - Copied test report (`test-report.txt` when `--test-report` is supplied)
   - `SHA256SUMS.txt` covering the zip archive, `build-metadata.json`, and any included test report
 - **Workflow Upload**: CI uploads `dist/debug/`, `dist/release/`, and `test-reports/` via `actions/upload-artifact@v4` with `if-no-files-found: error` so missing artifacts fail the job.

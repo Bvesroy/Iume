@@ -11,7 +11,7 @@ CI builds produce strictly separate artifacts for `debug` and `release` Swift co
 | Attribute | Debug Artifact | Release Artifact |
 | :--- | :--- | :--- |
 | **CI Artifact Name** | `iume-debug-<short_sha>` | `iume-release-<short_sha>` |
-| **App Archive Filename** | `Iume-debug-macOS.zip` | `Iume-release-macOS.zip` |
+| **App Archive Filename** | `Iume-debug.app.zip` | `Iume.app.zip` |
 | **Swift Build Configuration** | `debug` | `release` |
 | **Optimization & Symbols** | Unoptimized, full debug symbols | Optimized (`-O`), release binary |
 | **Embedded App Bundle** | `Iume.app` (Debug binary) | `Iume.app` (Release binary) |
@@ -35,7 +35,7 @@ Each CI artifact (`iume-debug-<short_sha>` or `iume-release-<short_sha>`) contai
 
 ```text
 iume-<config>-<short_sha>/
-├── Iume-<config>-macOS.zip
+├── Iume.app.zip            # (or Iume-debug.app.zip for debug)
 ├── build-metadata.json
 ├── test-report.txt
 └── SHA256SUMS.txt
@@ -43,7 +43,7 @@ iume-<config>-<short_sha>/
 
 ### File Breakdown
 
-1. **`Iume-<config>-macOS.zip`** (`Iume-debug-macOS.zip` or `Iume-release-macOS.zip`)
+1. **`Iume.app.zip` (Release) / `Iume-debug.app.zip` (Debug)**
    - Compressed macOS application bundle (`Iume.app`) packaged with `zip -r -y` to preserve bundle symlinks and permissions.
 2. **`build-metadata.json`**
    - Machine-readable provenance and environment manifest for the build. Recorded fields:
@@ -60,7 +60,7 @@ iume-<config>-<short_sha>/
 3. **`test-report.txt`**
    - Combined test execution summary covering `swift test` (`IumeCoreTests`) and the repository audit test suite (`scripts/audit/run-all-tests.sh`).
 4. **`SHA256SUMS.txt`**
-   - SHA-256 checksum manifest covering the packaged archive (`Iume-<config>-macOS.zip`) and `build-metadata.json`.
+   - SHA-256 checksum manifest covering the packaged archive (`Iume.app.zip` or `Iume-debug.app.zip`), `build-metadata.json`, and `test-report.txt`.
 
 ---
 
@@ -100,7 +100,7 @@ If you omit `-D`, `gh run download` places the artifact files directly in the cu
 
 ## 4. Pre-Test Verification on a Real Mac
 
-Before extracting `Iume-<config>-macOS.zip` or launching `Iume.app` on a test Mac, verify file integrity and inspect the build provenance.
+Before extracting `Iume.app.zip` (or `Iume-debug.app.zip`) or launching `Iume.app` on a test Mac, verify file integrity and inspect the build provenance.
 
 ### Step 1: Verify SHA-256 Checksums
 
@@ -114,8 +114,9 @@ shasum -a 256 -c SHA256SUMS.txt
 Expected output shows `: OK` for both the archive and `build-metadata.json`:
 
 ```text
-Iume-<config>-macOS.zip: OK
+Iume.app.zip: OK
 build-metadata.json: OK
+test-report.txt: OK
 ```
 
 Do **not** proceed if either check reports `FAILED` or if the file count does not match.
@@ -145,7 +146,7 @@ cat test-report.txt
 Unpack the app archive while preserving symlinks (`ditto` is recommended on macOS):
 
 ```bash
-ditto -x -k Iume-<config>-macOS.zip ./extracted-app/
+ditto -x -k Iume.app.zip ./extracted-app/
 ```
 
 > **Note on TCC & Gatekeeper during local testing:** CI builds have `notarized: false`. On macOS, Gatekeeper (`spctl`) may block unnotarized builds downloaded from the internet unless cleared or locally re-signed. Furthermore, `scripts/package.sh` notes that ad-hoc signatures change `cdhash` on every build, causing macOS TCC (Accessibility/Input Monitoring/Screen Recording) to treat each build as a new app. For repeated local permission testing, re-sign with a persistent `Iume Local Signer` or `Developer ID Application` certificate as implemented in `scripts/package.sh`.

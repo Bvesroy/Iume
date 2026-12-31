@@ -28,7 +28,7 @@ Complete every pre-flight step before running any acceptance test. Do **not** mi
    ```bash
    shasum -a 256 -c SHA256SUMS.txt
    ```
-   Confirm both `Iume-<config>-macOS.zip: OK` and `build-metadata.json: OK` appear. **Stop if any file reports `FAILED`.**
+   Confirm `Iume.app.zip: OK` (or `Iume-debug.app.zip: OK` for debug) and `build-metadata.json: OK` appear. **Stop if any file reports `FAILED`.**
 
 ### 2.2 Check `build-metadata.json` Commit SHA & Provenance
 Inspect `build-metadata.json` and record its values in the **Acceptance-Test Run Record** (§4):
@@ -42,11 +42,12 @@ Verify:
 - `signing_mode` and `notarized` (`false` for CI artifacts) match expectations.
 
 ### 2.3 Unzip `Iume.app` and Install to `/Applications`
-1. Extract the bundle using `ditto` so bundle symlinks and permissions are preserved:
+1. Extract the bundle using `ditto` so bundle symlinks and permissions are preserved (for debug builds, use `Iume-debug.app.zip`):
    ```bash
-   ditto -x -k Iume-<config>-macOS.zip ./extracted-app/
+   ditto -x -k Iume.app.zip ./extracted-app/
+   test -d ./extracted-app/Iume.app
    ```
-2. Move/copy `Iume.app` into `/Applications/Iume.app` (required by `PermissionManager.isInstalledInApplications` and to avoid macOS `AppTranslocation`):
+2. Move/copy `Iume.app` into `/Applications/Iume.app` only after extraction succeeds (required by `PermissionManager.isInstalledInApplications` and to avoid macOS `AppTranslocation`):
    ```bash
    pkill -9 -x Iume 2>/dev/null || true
    rm -rf /Applications/Iume.app
@@ -107,7 +108,7 @@ Copy and complete one record per manual test run on physical hardware. Attach sc
 - **Mac Model & Chip:** <e.g., MacBook Pro 14" (M3 Pro, 36 GB)>
 - **macOS Version:** <e.g., macOS 15.x (Build XXXXX)>
 - **Display Setup:** <e.g., Built-in Liquid Retina XDR + Dell U2723QE 4K @ 60Hz>
-- **Artifact Name:** <e.g., iume-release-6b1ed60 / Iume-release-macOS.zip>
+- **Artifact Name:** <e.g., iume-release-50ad606 / Iume.app.zip>
 - **Commit SHA (from `build-metadata.json`):** <40-char SHA>
 - **Build Configuration & Signing Mode:** <e.g., release / adhoc / developer-id, notarized: false>
 - **SHA-256 Verification (`shasum -a 256 -c SHA256SUMS.txt`):** <PASS / FAIL>
