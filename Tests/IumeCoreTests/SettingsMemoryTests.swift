@@ -6,15 +6,15 @@ final class SettingsMemoryTests: XCTestCase {
     
     var fixture: IsolatedSettingsFixture!
     
-    override func setUp() async throws {
-        try await super.setUp()
+    override func setUp() {
+        super.setUp()
         fixture = IsolatedSettingsFixture()
     }
     
-    override func tearDown() async throws {
+    override func tearDown() {
         fixture.cleanup()
         fixture = nil
-        try await super.tearDown()
+        super.tearDown()
     }
     
     func testSnapshotSerializationAndRoundTrip() throws {
