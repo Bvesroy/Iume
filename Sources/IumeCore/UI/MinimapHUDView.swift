@@ -940,6 +940,7 @@ public struct MinimapTurntableDiscView: View {
 
 // MARK: - Helpers
 
+@MainActor
 @ViewBuilder
 private func hudColumnActionBar(
     state st: MinimapState,

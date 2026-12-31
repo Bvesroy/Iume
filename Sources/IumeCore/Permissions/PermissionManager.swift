@@ -135,22 +135,22 @@ public final class PermissionManager: ObservableObject {
     /// ONLY call from Mac Setup "Repair" button — never automatically.
     public func repairStaleTCCEntry() {
         let bundleId = Bundle.main.bundleIdentifier ?? "com.iume.Iume"
-        Task.detached(priority: .userInitiated) { [weak self] in
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
-            process.arguments = ["reset", "Accessibility", bundleId]
-            do {
-                try process.run()
-                process.waitUntilExit()
-            } catch {
-                // Ignore launch failure; still reset prompt state and re-prompt
-            }
-            await MainActor.run {
-                guard let self else { return }
-                self.resetPromptHistory()
-                self.hasPromptedThisSession = false
-                self.requestPermissionExplicitly()
-            }
+        Task { @MainActor [weak self] in
+            await Task.detached(priority: .userInitiated) {
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+                process.arguments = ["reset", "Accessibility", bundleId]
+                do {
+                    try process.run()
+                    process.waitUntilExit()
+                } catch {
+                    // Ignore launch failure; still reset prompt state and re-prompt
+                }
+            }.value
+            guard let self else { return }
+            self.resetPromptHistory()
+            self.hasPromptedThisSession = false
+            self.requestPermissionExplicitly()
         }
     }
     
