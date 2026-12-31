@@ -82,6 +82,142 @@ struct HUDCounter: View {    var index: Int
     }
 }
 
+/// Compact dark-glass action bar for focusing, reordering, minimizing, or closing a HUD column.
+struct HUDColumnActionBar: View {
+    let index: Int
+    let totalCount: Int
+    let title: String
+    let onFocus: () -> Void
+    let onShiftLeft: () -> Void
+    let onShiftRight: () -> Void
+    let onMinimize: () -> Void
+    let onClose: () -> Void
+
+    private var canShiftLeft: Bool { index > 0 }
+    private var canShiftRight: Bool { index + 1 < totalCount }
+    private var displayTitle: String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "Window \(index + 1)" : trimmed
+    }
+
+    var body: some View {
+        HStack(spacing: 3) {
+            HUDActionIconButton(
+                systemName: "chevron.left",
+                label: "Move Left",
+                isEnabled: canShiftLeft,
+                action: onShiftLeft
+            )
+
+            HUDActionIconButton(
+                systemName: "chevron.right",
+                label: "Move Right",
+                isEnabled: canShiftRight,
+                action: onShiftRight
+            )
+
+            Button(action: onFocus) {
+                Text(displayTitle)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: 88)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(
+                        Capsule()
+                            .fill(Color.white.opacity(0.08))
+                    )
+            }
+            .buttonStyle(.plain)
+            .help("Focus \(displayTitle)")
+            .accessibilityLabel("Focus \(displayTitle)")
+
+            HUDActionIconButton(
+                systemName: "minus",
+                label: "Minimize Window",
+                isEnabled: true,
+                action: onMinimize
+            )
+
+            HUDActionIconButton(
+                systemName: "xmark",
+                label: "Close Window",
+                isEnabled: true,
+                tint: Color(red: 1.0, green: 0.45, blue: 0.45),
+                action: onClose
+            )
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
+        .background(
+            Capsule()
+                .fill(
+                    LinearGradient(
+                        stops: [
+                            .init(color: Color(red: 0.11, green: 0.12, blue: 0.15).opacity(0.92), location: 0.0),
+                            .init(color: Color(red: 0.03, green: 0.03, blue: 0.05).opacity(0.96), location: 1.0)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+        )
+        .overlay(
+            Capsule()
+                .strokeBorder(Color.white.opacity(0.20), lineWidth: 0.75)
+        )
+        .shadow(color: .black.opacity(0.55), radius: 10, x: 0, y: 4)
+        .background(
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear {
+                        MinimapHUDController.shared.actionBarRectInView = geo.frame(in: .global)
+                    }
+                    .onChange(of: geo.frame(in: .global)) { _, newFrame in
+                        MinimapHUDController.shared.actionBarRectInView = newFrame
+                    }
+                    .onDisappear {
+                        MinimapHUDController.shared.actionBarRectInView = .zero
+                    }
+            }
+        )
+        .allowsHitTesting(true)
+    }
+}
+
+private struct HUDActionIconButton: View {
+    let systemName: String
+    let label: String
+    let isEnabled: Bool
+    var tint: Color = .white
+    let action: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 8.5, weight: .bold))
+                .foregroundStyle(tint.opacity(isEnabled ? (isHovering ? 1.0 : 0.85) : 0.25))
+                .frame(width: 18, height: 18)
+                .background(
+                    Circle()
+                        .fill(Color.white.opacity(isEnabled && isHovering ? 0.16 : 0.05))
+                )
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!isEnabled)
+        .onHover { hovering in
+            isHovering = hovering
+        }
+        .help(label)
+        .accessibilityLabel(label)
+    }
+}
+
 /// Strip ratio of the boundary a dragged column would drop into.
 ///
 /// Matches `DialGeometry.insertionBoundaryRatio`: the dragged column is removed first, so the

@@ -85,7 +85,7 @@ public struct SettingsSnapshot: Codable, Sendable, Equatable {
     public var tabBarCompactMode: Bool = false
     public var tabDetachThreshold: Double = 24.0
     public var smartGroupingPolicy: SmartGroupingPolicy = .sameApp
-    public var allowCrossAppGrouping: Bool = false
+    public var allowCrossAppGrouping: Bool = true
     public var wrapAroundFocus: Bool = false
     public var cycleTabsBeforeColumns: Bool = true
     public var fullWidthToggleRestoresRatio: Bool = true
@@ -162,7 +162,7 @@ public struct SettingsSnapshot: Codable, Sendable, Equatable {
         tabBarCompactMode: Bool = false,
         tabDetachThreshold: Double = 24.0,
         smartGroupingPolicy: SmartGroupingPolicy = .sameApp,
-        allowCrossAppGrouping: Bool = false,
+        allowCrossAppGrouping: Bool = true,
         wrapAroundFocus: Bool = false,
         cycleTabsBeforeColumns: Bool = true,
         fullWidthToggleRestoresRatio: Bool = true,
@@ -328,7 +328,7 @@ public struct SettingsSnapshot: Codable, Sendable, Equatable {
         self.tabBarCompactMode = try c.decodeIfPresent(Bool.self, forKey: .tabBarCompactMode) ?? false
         self.tabDetachThreshold = try c.decodeIfPresent(Double.self, forKey: .tabDetachThreshold) ?? 24.0
         self.smartGroupingPolicy = try c.decodeIfPresent(SmartGroupingPolicy.self, forKey: .smartGroupingPolicy) ?? .sameApp
-        self.allowCrossAppGrouping = try c.decodeIfPresent(Bool.self, forKey: .allowCrossAppGrouping) ?? false
+        self.allowCrossAppGrouping = try c.decodeIfPresent(Bool.self, forKey: .allowCrossAppGrouping) ?? true
         self.wrapAroundFocus = try c.decodeIfPresent(Bool.self, forKey: .wrapAroundFocus) ?? false
         self.cycleTabsBeforeColumns = try c.decodeIfPresent(Bool.self, forKey: .cycleTabsBeforeColumns) ?? true
         self.fullWidthToggleRestoresRatio = try c.decodeIfPresent(Bool.self, forKey: .fullWidthToggleRestoresRatio) ?? true

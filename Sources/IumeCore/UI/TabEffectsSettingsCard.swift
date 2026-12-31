@@ -9,37 +9,20 @@ struct TabEffectsSettingsCard: View {
     @ObservedObject private var settings = SettingsStore.shared
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 10) {
-                Image(systemName: "sparkles.rectangle.stack")
-                    .font(.title3)
-                    .foregroundColor(.accentColor)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Tab Motion & Effects")
-                        .font(.headline)
-                    Text("Tune how tab groups open, close, switch, reorder, and detach.")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-                Spacer()
-            }
-
+        Group {
             Toggle(isOn: $settings.tabAnimationsEnabled) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Animate Tab Group Motion")
-                        .font(.body)
-                        .fontWeight(.medium)
                     Text("Turning this off makes every tab action instant. System Reduce Motion is always respected.")
                         .font(.caption)
-                        .foregroundColor(.secondary)
+                        .foregroundStyle(.secondary)
                 }
             }
-            .toggleStyle(.switch)
 
             if settings.tabAnimationsEnabled {
-                presetRow
-
-                Divider()
+                LabeledContent("Presets") {
+                    presetRow
+                }
 
                 VStack(alignment: .leading, spacing: 6) {
                     Picker("Tab Switch Effect", selection: $settings.tabSwitchEffect) {
@@ -50,7 +33,7 @@ struct TabEffectsSettingsCard: View {
                     .pickerStyle(.segmented)
                     Text(settings.tabSwitchEffect.description)
                         .font(.caption)
-                        .foregroundColor(.secondary)
+                        .foregroundStyle(.secondary)
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
@@ -62,7 +45,7 @@ struct TabEffectsSettingsCard: View {
                     .pickerStyle(.menu)
                     Text(settings.tabOpenCloseEffect.description)
                         .font(.caption)
-                        .foregroundColor(.secondary)
+                        .foregroundStyle(.secondary)
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
@@ -70,8 +53,8 @@ struct TabEffectsSettingsCard: View {
                         Text("Motion Speed")
                         Spacer()
                         Text(String(format: "%.2f×", settings.tabMotionSpeed))
-                            .fontWeight(.semibold)
-                            .monospacedDigit()
+                            .font(.body.monospacedDigit())
+                            .foregroundStyle(.secondary)
                     }
                     Slider(value: $settings.tabMotionSpeed, in: 0.5...2.0, step: 0.05)
                     HStack {
@@ -82,34 +65,21 @@ struct TabEffectsSettingsCard: View {
                         Text("Snappy")
                     }
                     .font(.caption2)
-                    .foregroundColor(.secondary)
+                    .foregroundStyle(.secondary)
                 }
 
                 Toggle(isOn: $settings.tabHapticsEnabled) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Trackpad Haptics")
-                            .font(.body)
                         Text("A subtle tap on tab switch, reorder, and when a drag crosses the detach threshold.")
                             .font(.caption)
-                            .foregroundColor(.secondary)
+                            .foregroundStyle(.secondary)
                     }
                 }
-                .toggleStyle(.switch)
-
-                Divider()
 
                 TabEffectsPreview()
             }
         }
-        .padding(16)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color(nsColor: .controlBackgroundColor).opacity(0.65))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(Color.secondary.opacity(0.12), lineWidth: 1)
-                )
-        )
         .animation(.easeInOut(duration: 0.18), value: settings.tabAnimationsEnabled)
     }
 
@@ -144,6 +114,7 @@ struct TabEffectsSettingsCard: View {
         }
     }
 
+    @ViewBuilder
     private func presetButton(
         _ title: String,
         switchEffect: TabSwitchEffect,
@@ -154,22 +125,27 @@ struct TabEffectsSettingsCard: View {
             settings.tabOpenCloseEffect == openCloseEffect &&
             abs(settings.tabMotionSpeed - speed) < 0.01
 
-        return Button {
-            withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
-                settings.tabSwitchEffect = switchEffect
-                settings.tabOpenCloseEffect = openCloseEffect
-                settings.tabMotionSpeed = speed
+        if isSelected {
+            Button(title) {
+                withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
+                    settings.tabSwitchEffect = switchEffect
+                    settings.tabOpenCloseEffect = openCloseEffect
+                    settings.tabMotionSpeed = speed
+                }
             }
-        } label: {
-            Text(title)
-                .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(isSelected ? Color.accentColor : Color.secondary.opacity(0.12))
-                .foregroundColor(isSelected ? .white : .primary)
-                .clipShape(Capsule())
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+        } else {
+            Button(title) {
+                withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
+                    settings.tabSwitchEffect = switchEffect
+                    settings.tabOpenCloseEffect = openCloseEffect
+                    settings.tabMotionSpeed = speed
+                }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
         }
-        .buttonStyle(.plain)
     }
 }
 
@@ -183,56 +159,49 @@ private struct TabEffectsPreview: View {
     @ObservedObject private var settings = SettingsStore.shared
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Live Preview")
-                    .font(.caption)
-                    .fontWeight(.semibold)
-                    .foregroundColor(.secondary)
-                    .textCase(.uppercase)
-                Spacer()
-                if settings.reduceMotionIsActive {
-                    Label("Reduce Motion is on", systemImage: "figure.walk.motion")
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                } else {
-                    Button {
-                        demo.replay()
-                    } label: {
-                        Label("Replay Close / Open", systemImage: "play.fill")
+        PreviewSurface {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Live Preview")
+                        .font(.caption)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(.secondary)
+                        .textCase(.uppercase)
+                    Spacer()
+                    if settings.reduceMotionIsActive {
+                        Label("Reduce Motion is on", systemImage: "figure.walk.motion")
                             .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Button {
+                            demo.replay()
+                        } label: {
+                            Label("Replay Close / Open", systemImage: "play.fill")
+                                .font(.caption2)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
                 }
-            }
 
-            TabBarView(
-                model: demo.model,
-                onSelectTab: { demo.select($0) },
-                onCloseTab: { demo.close($0) },
-                onAddNewWindow: { demo.restore() },
-                onAddExistingWindow: { _ in demo.restore() },
-                onReorderTab: { demo.reorder($0, to: $1) },
-                onDetachTab: { demo.close($0) },
-                onUngroupAll: {},
-                onTogglePin: {}
-            )
-            .frame(height: PureStripLayoutEngine.tabBarHeight + 4)
-
-            Text("Click a tab to preview switching. Replay demonstrates closing and re-opening a tab.")
-                .font(.caption2)
-                .foregroundColor(.secondary)
-        }
-        .padding(10)
-        .background(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(Color(nsColor: .textBackgroundColor).opacity(0.35))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .stroke(Color.secondary.opacity(0.10), lineWidth: 1)
+                TabBarView(
+                    model: demo.model,
+                    onSelectTab: { demo.select($0) },
+                    onCloseTab: { demo.close($0) },
+                    onAddNewWindow: { demo.restore() },
+                    onAddExistingWindow: { _ in demo.restore() },
+                    onReorderTab: { demo.reorder($0, to: $1) },
+                    onDetachTab: { demo.close($0) },
+                    onUngroupAll: {},
+                    onTogglePin: {}
                 )
-        )
+                .frame(height: PureStripLayoutEngine.tabBarHeight + 4)
+
+                Text("Click a tab to preview switching. Replay demonstrates closing and re-opening a tab.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
     }
 }
 

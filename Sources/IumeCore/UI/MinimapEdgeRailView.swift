@@ -173,13 +173,27 @@ public struct MinimapEdgeRailView: View {
         ZStack {
             HStack {
                 HUDMicroLabel(text: "WINDOWS", opacity: 0.42, size: 7)
-                Spacer()
-                HUDCounter(
-                    index: drag?.insertion ?? state.focusedIndex,
-                    count: state.columns.count,
-                    accented: drag != nil,
-                    size: 11
-                )
+                Spacer(minLength: 4)
+                let targetIdx = hoveredIndex ?? state.focusedIndex
+                if drag == nil, state.columns.indices.contains(targetIdx) {
+                    HUDColumnActionBar(
+                        index: targetIdx,
+                        totalCount: state.columns.count,
+                        title: state.columns[targetIdx].appName,
+                        onFocus: { controller.selectColumn(targetIdx) },
+                        onShiftLeft: { controller.shiftColumnLeft(at: targetIdx) },
+                        onShiftRight: { controller.shiftColumnRight(at: targetIdx) },
+                        onMinimize: { controller.minimizeColumn(at: targetIdx) },
+                        onClose: { controller.closeColumn(at: targetIdx) }
+                    )
+                } else {
+                    HUDCounter(
+                        index: drag?.insertion ?? state.focusedIndex,
+                        count: state.columns.count,
+                        accented: drag != nil,
+                        size: 11
+                    )
+                }
             }
             .padding(.horizontal, 16)
             .position(x: Self.panelWidth / 2, y: 22)

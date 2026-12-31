@@ -1,0 +1,15 @@
+== POC 03 folder hover navigation ==
+synthetic tree: 4680 folders, 14040 files built in 2083 ms
+hover level listing: median 0.04 ms, p95 0.06 ms, max 0.51 ms (n=60)
+full-depth folder enumeration: 4680 folders in 166.0 ms
+type-to-jump query 'Fld3-4': 512 hits in 2.8 ms (in-memory over 4680 folders)
+type-to-jump query 'folder-2-7': 64 hits in 2.8 ms (in-memory over 4680 folders)
+type-to-jump query 'fl-1-3': 8 hits in 2.7 ms (in-memory over 4680 folders)
+collision-safe new folder: New Folder then New Folder 2
+plain bookmark round-trip: OK stale=false samePath=true bytes=1152
+security-scoped bookmark (unsandboxed) round-trip: OK stale=false samePath=true bytes=860
+read-only security-scoped bookmark: OK bytes=860
+atomic write of 1 MB: OK in 1.1 ms, on-disk 1000000 bytes, no .tmp residue=true
+NSFileCoordinator write=true read='coordinated' errs=none/none
+drop-target panel rendered to results/poc03_drop_panel.png (22808 bytes); registeredTypes=public.file-url
+mock drop: operation=1 urls=["New Folder"]

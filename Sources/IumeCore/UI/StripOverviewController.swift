@@ -127,7 +127,8 @@ public final class StripOverviewController: ObservableObject {
         p.isFloatingPanel = true
         p.hasShadow = false
         p.ignoresMouseEvents = false
-        p.collectionBehavior = [.canJoinAllSpaces, .transient, .ignoresCycle]
+        p.hidesOnDeactivate = false
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
         
         let view = StripOverviewView(controller: self)
         let host = NSHostingView(rootView: view)

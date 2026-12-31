@@ -217,9 +217,6 @@ public final class WindowDiscovery {
             let isMinimized = copyBoolAttribute(windowElement, attribute: kAXMinimizedAttribute as CFString) ?? false
             let isFullscreen = copyBoolAttribute(windowElement, attribute: "AXFullScreen" as CFString) ?? false
             
-            // Native macOS fullscreen windows belong on their own dedicated Space, not in desktop strip
-            if isFullscreen { continue }
-            
             // Resolve layer from CGWindow list (prefer exact CGWindowID match first, then proximity fallback)
             let exactCGId = getCGWindowID(for: windowElement)
             let matchedCandidate = cgCandidates.first { cand in
@@ -237,7 +234,9 @@ public final class WindowDiscovery {
                 pid: pid,
                 bundleId: bundleId,
                 cgWindowLayer: cgLayer,
-                userRules: userRules
+                userRules: userRules,
+                floatSmallWindows: SettingsStore.shared.floatSmallWindows,
+                smallWindowThreshold: SettingsStore.shared.smallWindowThreshold
             )
             guard disposition != .ignoredSystemElement else { continue }
             
@@ -272,7 +271,7 @@ public final class WindowDiscovery {
                 isPinned: false,
                 isFocused: false,
                 isMinimized: isMinimized,
-                isFullscreen: isFullscreen
+                isFullScreen: isFullscreen
             )
             
             discovered.append((managed, windowElement))
@@ -311,7 +310,9 @@ public final class WindowDiscovery {
             pid: pid,
             bundleId: resolvedBundleId,
             cgWindowLayer: 0,
-            userRules: SettingsStore.shared.appRules
+            userRules: SettingsStore.shared.appRules,
+            floatSmallWindows: SettingsStore.shared.floatSmallWindows,
+            smallWindowThreshold: SettingsStore.shared.smallWindowThreshold
         )
         switch disposition {
         case .managedTile: return .tile

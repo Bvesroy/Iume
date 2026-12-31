@@ -1,0 +1,8 @@
+== POC 09 file safety, history and undo ==
+move executed and journaled: sourceExists=false destExists=true hashIntact=true
+edit produced a sibling: originalUnchanged=true sibling=Report-edited.txt
+after undo: sourceRestored=true originalHash=true editedGone=true undoStore=1
+journal persisted atomically: entries=0 onDiskBytes=2 decodes=true
+atomic rewrite leaves a decodable journal: 0 entries
+security-scoped bookmark stored (856 bytes) → resolves to inbox stale=false
+replaceItemAt after validation: content=9,9,9 backupExists=false

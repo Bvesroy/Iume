@@ -1,0 +1,7 @@
+== POC 02 file delivery to a target application ==
+CGPreflightPostEventAccess=true CGPreflightListenEventAccess=true
+open completed: launched=com.iume.poc02helper pid=37746 after 96 ms
+helper received file URL via NSWorkspace.open: YES (/private/var/folders/_5/qk9tkd653n9dnvt9mbvf3r500000gn/T/iume-poc02-CA103313-576C-4301-BFB0-9D0E6D831A3C/deliver-me.txt) error=none
+cross-process pasteboard read: pasteboard file URLs: /var/folders/_5/qk9tkd653n9dnvt9mbvf3r500000gn/T/iume-poc02-CA103313-576C-4301-BFB0-9D0E6D831A3C/deliver-me.txt
+CGWarpMouseCursorPosition moved cursor: true posted-move applied: true (post access=true)
+NSRunningApplication.activate(target helper) returned=true

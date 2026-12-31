@@ -24,6 +24,8 @@ public final class FocusBorderOverlay {
         p.level = .floating
         p.ignoresMouseEvents = true
         p.hasShadow = false
+        p.hidesOnDeactivate = false
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         
         let view = FocusBorderView()
         let host = NSHostingView(rootView: view)

@@ -1,6 +1,7 @@
 import Foundation
 import Carbon
 import AppKit
+import Combine
 
 /// Action types triggered by keyboard shortcuts.
 public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Sendable {
@@ -46,6 +47,10 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Sendable {
     case selectLastTab = "Select Last Tab (Tab 9)"
     case moveTabLeft = "Reorder Active Tab Left"
     case moveTabRight = "Reorder Active Tab Right"
+    case renameTab = "Rename Active Tab"
+    case toggleCollapseTabGroup = "Toggle Collapse Tab Group"
+    case duplicateTab = "Duplicate Active Tab"
+    case closeOtherTabs = "Close Other Tabs in Group"
     case sendToNextDisplay = "Send to Next Display"
     case sendToNextDisplayFollow = "Send to Next Display & Follow"
     case switchWorkspace1 = "Switch to Workspace 1"
@@ -121,9 +126,33 @@ public final class ShortcutManager {
     
     private var registeredHotKeys: [UInt32: (EventHotKeyRef, ShortcutAction)] = [:]
     private var eventHandlerRef: EventHandlerRef?
+    private var cancellables = Set<AnyCancellable>()
     
     public init() {
         installEventHandler()
+        observeSettings()
+    }
+    
+    private func observeSettings() {
+        SettingsStore.shared.$shortcutBindings
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.registerDefaultShortcuts()
+                }
+            }
+            .store(in: &cancellables)
+        
+        SettingsStore.shared.$useLegacyOptionShortcuts
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.registerDefaultShortcuts()
+                }
+            }
+            .store(in: &cancellables)
     }
     
     // MARK: - Registration
@@ -131,144 +160,32 @@ public final class ShortcutManager {
     public func registerDefaultShortcuts() {
         unregisterAll()
         
-        let opt = UInt32(optionKey)
-        let optShift = UInt32(optionKey | shiftKey)
-        let ctrlOpt = UInt32(controlKey | optionKey)
-        let ctrlOptShift = UInt32(controlKey | optionKey | shiftKey)
-        let ctrlOptCmd = UInt32(controlKey | optionKey | cmdKey)
+        let bindings = SettingsStore.shared.shortcutBindings.isEmpty
+            ? ShortcutCatalog.defaults()
+            : SettingsStore.shared.shortcutBindings
         
-        // 1. Directional Focus Navigation (⌃⌥ + Arrow keys & ⌃⌥ + H/J/K/L)
-        register(action: .focusLeft, keyCode: 0x7B, modifiers: ctrlOpt, id: 1) // Ctrl + Opt + Left
-        register(action: .focusRight, keyCode: 0x7C, modifiers: ctrlOpt, id: 2) // Ctrl + Opt + Right
-        register(action: .focusDown, keyCode: 0x7D, modifiers: ctrlOpt, id: 3) // Ctrl + Opt + Down
-        register(action: .focusUp, keyCode: 0x7E, modifiers: ctrlOpt, id: 4) // Ctrl + Opt + Up
+        var nextId: UInt32 = 1
+        var seenChords = Set<ShortcutChord>()
         
-        register(action: .focusLeft, keyCode: 0x04, modifiers: ctrlOpt, id: 5) // Ctrl + Opt + H
-        register(action: .focusRight, keyCode: 0x25, modifiers: ctrlOpt, id: 6) // Ctrl + Opt + L
-        register(action: .focusDown, keyCode: 0x26, modifiers: ctrlOpt, id: 7) // Ctrl + Opt + J
-        register(action: .focusUp, keyCode: 0x28, modifiers: ctrlOpt, id: 8) // Ctrl + Opt + K
-        
-        // 2. Column Moving (⌃⌥⇧ + Arrow keys & ⌃⌥⇧ + H/L)
-        register(action: .moveColumnLeft, keyCode: 0x7B, modifiers: ctrlOptShift, id: 9) // Ctrl + Opt + Shift + Left
-        register(action: .moveColumnRight, keyCode: 0x7C, modifiers: ctrlOptShift, id: 10) // Ctrl + Opt + Shift + Right
-        register(action: .moveColumnLeft, keyCode: 0x04, modifiers: ctrlOptShift, id: 11) // Ctrl + Opt + Shift + H
-        register(action: .moveColumnRight, keyCode: 0x25, modifiers: ctrlOptShift, id: 12) // Ctrl + Opt + Shift + L
-        
-        // 3. Preset Width Cycling & Nudging (⌃⌥R, ⌃⌥⇧R, ⌃⌥-, ⌃⌥=)
-        register(action: .cycleWidth, keyCode: 0x0F, modifiers: ctrlOpt, id: 13) // Ctrl + Opt + R (Forward)
-        register(action: .cycleWidthBackward, keyCode: 0x0F, modifiers: ctrlOptShift, id: 14) // Ctrl + Opt + Shift + R (Backward)
-        register(action: .nudgeNarrower, keyCode: 0x1B, modifiers: ctrlOpt, id: 15) // Ctrl + Opt + - (Narrower)
-        register(action: .nudgeWider, keyCode: 0x18, modifiers: ctrlOpt, id: 16) // Ctrl + Opt + = (Wider)
-        
-        // 4. Center & Full Width (⌃⌥C, ⌃⌥F, ⌃⌥ Return)
-        register(action: .centerColumn, keyCode: 0x08, modifiers: ctrlOpt, id: 17) // Ctrl + Opt + C
-        register(action: .fullWidth, keyCode: 0x03, modifiers: ctrlOpt, id: 18) // Ctrl + Opt + F
-        register(action: .fullWidth, keyCode: 0x24, modifiers: ctrlOpt, id: 19) // Ctrl + Opt + Enter
-        
-        // 5. Stacking, Popping & Tabs (⌃⌥[, ⌃⌥], ⌃⌥⇧[, ⌃⌥⇧], ⌃⌥⇧T, ⌃⌥T)
-        register(action: .stackLeft, keyCode: 0x21, modifiers: ctrlOpt, id: 20) // Ctrl + Opt + [
-        register(action: .stackRight, keyCode: 0x1E, modifiers: ctrlOpt, id: 21) // Ctrl + Opt + ]
-        register(action: .unstack, keyCode: 0x21, modifiers: ctrlOptShift, id: 22) // Ctrl + Opt + Shift + [
-        register(action: .unstack, keyCode: 0x1E, modifiers: ctrlOptShift, id: 23) // Ctrl + Opt + Shift + ]
-        register(action: .toggleTabbedMode, keyCode: 0x11, modifiers: ctrlOptShift, id: 24) // Ctrl + Opt + Shift + T
-        register(action: .tabSameAppWindows, keyCode: 0x11, modifiers: ctrlOpt, id: 80) // Ctrl + Opt + T (Tab Same App)
-        register(action: .tabAllSameAppWindows, keyCode: 0x11, modifiers: ctrlOptCmd, id: 81) // Ctrl + Opt + Cmd + T (Tab All Same App)
-        register(action: .nextTab, keyCode: 0x1E, modifiers: ctrlOptCmd, id: 82) // Ctrl + Opt + Cmd + ] (Next Tab)
-        register(action: .prevTab, keyCode: 0x21, modifiers: ctrlOptCmd, id: 83) // Ctrl + Opt + Cmd + [ (Prev Tab)
-        register(action: .newTab, keyCode: 0x2D, modifiers: ctrlOptCmd, id: 84) // Ctrl + Opt + Cmd + N (New Tab)
-        register(action: .ungroupActiveTab, keyCode: 0x20, modifiers: ctrlOptShift, id: 85) // Ctrl + Opt + Shift + U (Ungroup Tabs)
-        register(action: .closeTab, keyCode: 0x0D, modifiers: ctrlOptShift, id: 86) // Ctrl + Opt + Shift + W (Close Tab)
-        register(action: .detachTab, keyCode: 0x02, modifiers: ctrlOptCmd, id: 87) // Ctrl + Opt + Cmd + D (Detach Tab)
-        register(action: .toggleTabBarPin, keyCode: 0x23, modifiers: ctrlOptShift, id: 88) // Ctrl + Opt + Shift + P (Pin Tab Bar)
-        
-        // Tab Reordering (⌃⌥⇧ [ / ] & ⌃⌥⇧ ← / →)
-        register(action: .moveTabLeft, keyCode: 0x21, modifiers: ctrlOptShift, id: 90) // Ctrl + Opt + Shift + [
-        register(action: .moveTabRight, keyCode: 0x1E, modifiers: ctrlOptShift, id: 91) // Ctrl + Opt + Shift + ]
-        
-        // Direct Tab Selection by Position (⌃⌥⌘ 1...8 and ⌃⌥⌘ 9 for Last Tab)
-        let tabPositionKeys: [(UInt32, ShortcutAction)] = [
-            (0x12, .selectTab1), // 1
-            (0x13, .selectTab2), // 2
-            (0x14, .selectTab3), // 3
-            (0x15, .selectTab4), // 4
-            (0x17, .selectTab5), // 5
-            (0x16, .selectTab6), // 6
-            (0x1A, .selectTab7), // 7
-            (0x1C, .selectTab8), // 8
-            (0x19, .selectLastTab) // 9
-        ]
-        var tabKeyId: UInt32 = 190
-        for (kc, tabAct) in tabPositionKeys {
-            register(action: tabAct, keyCode: kc, modifiers: ctrlOptCmd, id: tabKeyId)
-            tabKeyId += 1
+        for binding in bindings {
+            for chord in binding.chords {
+                guard chord.isValidShortcut else { continue }
+                guard seenChords.insert(chord).inserted else { continue }
+                register(action: binding.action, keyCode: chord.keyCode, modifiers: chord.modifiers, id: nextId)
+                nextId += 1
+            }
         }
-        
-        // 6. Displays (⌃⌥N, ⌃⌥⇧N)
-        register(action: .sendToNextDisplay, keyCode: 0x2D, modifiers: ctrlOpt, id: 25) // Ctrl + Opt + N
-        register(action: .sendToNextDisplayFollow, keyCode: 0x2D, modifiers: ctrlOptShift, id: 26) // Ctrl + Opt + Shift + N
-        
-        // 7. Virtual Workspaces (⌃⌥ 1...9 & ⌃⌥⇧ 1...9)
-        let numKeyCodes: [(UInt32, ShortcutAction, ShortcutAction)] = [
-            (0x12, .switchWorkspace1, .moveWorkspace1),
-            (0x13, .switchWorkspace2, .moveWorkspace2),
-            (0x14, .switchWorkspace3, .moveWorkspace3),
-            (0x15, .switchWorkspace4, .moveWorkspace4),
-            (0x17, .switchWorkspace5, .moveWorkspace5),
-            (0x16, .switchWorkspace6, .moveWorkspace6),
-            (0x1A, .switchWorkspace7, .moveWorkspace7),
-            (0x1C, .switchWorkspace8, .moveWorkspace8),
-            (0x19, .switchWorkspace9, .moveWorkspace9),
-        ]
-        var nextId: UInt32 = 100
-        for (kc, switchAct, moveAct) in numKeyCodes {
-            register(action: switchAct, keyCode: kc, modifiers: ctrlOpt, id: nextId)
-            nextId += 1
-            register(action: moveAct, keyCode: kc, modifiers: ctrlOptShift, id: nextId)
-            nextId += 1
-        }
-        
-        // 8. Window Control & Cycling
-        register(action: .closeWindow, keyCode: 0x0D, modifiers: ctrlOpt, id: 27) // Ctrl + Opt + W
-        register(action: .cycleNext, keyCode: 0x30, modifiers: ctrlOpt, id: 28) // Ctrl + Opt + Tab
-        register(action: .cyclePrev, keyCode: 0x30, modifiers: ctrlOptShift, id: 29) // Ctrl + Opt + Shift + Tab
-        
-        // 9. Kickstart, Stop & Extended Chords
-        register(action: .kickstart, keyCode: 0x31, modifiers: ctrlOpt, id: 30) // Ctrl + Opt + Space
-        register(action: .stopAndRestore, keyCode: 0x0C, modifiers: ctrlOpt, id: 31) // Ctrl + Opt + Q
-        register(action: .stopAndRestore, keyCode: 0x01, modifiers: ctrlOptShift, id: 32) // Ctrl + Opt + Shift + S
-        register(action: .toggleAppsEdgeTogether, keyCode: 0x05, modifiers: ctrlOpt, id: 33) // Ctrl + Opt + G
-        register(action: .openSettings, keyCode: 0x2B, modifiers: ctrlOpt, id: 34) // Ctrl + Opt + ,
-        register(action: .focusFirst, keyCode: 0x7B, modifiers: ctrlOptCmd, id: 35) // Ctrl + Opt + Cmd + Left
-        register(action: .focusLast, keyCode: 0x7C, modifiers: ctrlOptCmd, id: 36) // Ctrl + Opt + Cmd + Right
-        register(action: .nudgeStackTaller, keyCode: 0x18, modifiers: ctrlOptShift, id: 37) // Ctrl + Opt + Shift + =
-        register(action: .nudgeStackShorter, keyCode: 0x1B, modifiers: ctrlOptShift, id: 38) // Ctrl + Opt + Shift + -
-        register(action: .equalizeStackHeights, keyCode: 0x1D, modifiers: ctrlOpt, id: 39) // Ctrl + Opt + 0
-        register(action: .toggleFloatWindow, keyCode: 0x03, modifiers: ctrlOptShift, id: 40) // Ctrl + Opt + Shift + F
-        register(action: .toggleMagneticSnapping, keyCode: 0x2E, modifiers: ctrlOpt, id: 41) // Ctrl + Opt + M
-        
-        // 10. Advanced Power-User Operations (Focus Displays, Reevaluate, Relaunch)
-        register(action: .focusDisplay1, keyCode: 0x12, modifiers: ctrlOptCmd, id: 70) // Ctrl + Opt + Cmd + 1
-        register(action: .focusDisplay2, keyCode: 0x13, modifiers: ctrlOptCmd, id: 71) // Ctrl + Opt + Cmd + 2
-        register(action: .focusDisplay3, keyCode: 0x14, modifiers: ctrlOptCmd, id: 72) // Ctrl + Opt + Cmd + 3
-        register(action: .reevaluateWindows, keyCode: 0x06, modifiers: ctrlOpt, id: 73) // Ctrl + Opt + Z (Re-evaluate Windows)
-        register(action: .relaunchIume, keyCode: 0x06, modifiers: ctrlOptShift, id: 74) // Ctrl + Opt + Shift + Z (Relaunch Iume)
-        register(action: .toggleOverview, keyCode: 0x1F, modifiers: ctrlOpt, id: 75) // Ctrl + Opt + O (Strip Overview)
         
         // Legacy Option Key Secondary Fallbacks (if enabled)
         if SettingsStore.shared.useLegacyOptionShortcuts {
-            register(action: .focusLeft, keyCode: 0x04, modifiers: opt, id: 50) // Opt + H
-            register(action: .focusRight, keyCode: 0x25, modifiers: opt, id: 51) // Opt + L
-            register(action: .focusDown, keyCode: 0x26, modifiers: opt, id: 52) // Opt + J
-            register(action: .focusUp, keyCode: 0x28, modifiers: opt, id: 53) // Opt + K
-            register(action: .moveColumnLeft, keyCode: 0x04, modifiers: optShift, id: 54) // Opt + Shift + H
-            register(action: .moveColumnRight, keyCode: 0x25, modifiers: optShift, id: 55) // Opt + Shift + L
-            register(action: .cycleWidth, keyCode: 0x0F, modifiers: opt, id: 56) // Opt + R
-            register(action: .centerColumn, keyCode: 0x08, modifiers: opt, id: 57) // Opt + C
-            register(action: .fullWidth, keyCode: 0x03, modifiers: opt, id: 58) // Opt + F
-            register(action: .closeWindow, keyCode: 0x0D, modifiers: opt, id: 59) // Opt + W
-            register(action: .kickstart, keyCode: 0x31, modifiers: optShift, id: 60) // Opt + Shift + Space
-            register(action: .stopAndRestore, keyCode: 0x01, modifiers: optShift, id: 61) // Opt + Shift + S
-            register(action: .toggleOverview, keyCode: 0x1F, modifiers: opt, id: 76) // Opt + O (Strip Overview)
+            for binding in ShortcutCatalog.legacyBindings() {
+                for chord in binding.chords {
+                    guard chord.isValidShortcut else { continue }
+                    guard seenChords.insert(chord).inserted else { continue }
+                    register(action: binding.action, keyCode: chord.keyCode, modifiers: chord.modifiers, id: nextId)
+                    nextId += 1
+                }
+            }
         }
     }
     

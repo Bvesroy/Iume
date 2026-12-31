@@ -14,6 +14,11 @@ public final class SpaceManager: NSObject, ObservableObject {
     // Cached space identification
     @Published public private(set) var currentSpaceId: UInt64 = 1
     
+    // Lightweight cache for full-screen space lookups
+    private var spaceFullScreenCache: [UInt64: Bool] = [:]
+    private var lastSpaceCacheTimestamp: TimeInterval = 0
+    private let spaceCacheTTL: TimeInterval = 0.25
+    
     private typealias CGSConnectionID = UInt32
     private typealias CGSSpaceID = UInt64
     
@@ -72,20 +77,99 @@ public final class SpaceManager: NSObject, ObservableObject {
             return activeSpaceId()
         }
         
-        // Find matching display entry
+        let targetUUID: String? = {
+            guard let cfUUID = CGDisplayCreateUUIDFromDisplayID(displayId)?.takeRetainedValue() else {
+                return nil
+            }
+            return CFUUIDCreateString(nil, cfUUID) as String?
+        }()
+        
+        func extractCurrentSpaceId(from dict: [String: Any]) -> UInt64? {
+            guard let currentSpace = dict["Current Space"] as? [String: Any] else { return nil }
+            return (currentSpace["ManagedSpaceID"] as? NSNumber)?.uint64Value
+                ?? (currentSpace["id64"] as? NSNumber)?.uint64Value
+        }
+        
+        // 1. Prefer exact display UUID match (or "Main" for CGMainDisplayID)
         for dict in displaySpaces {
-            if let currentSpace = dict["Current Space"] as? [String: Any],
-               let spaceId = currentSpace["ManagedSpaceID"] as? UInt64 ?? (currentSpace["id64"] as? UInt64) {
-                if let dispUUID = dict["Display Identifier"] as? String {
-                    if dispUUID == "Main" && displayId == CGMainDisplayID() {
-                        return spaceId
-                    }
+            guard let spaceId = extractCurrentSpaceId(from: dict) else { continue }
+            if let dispUUID = dict["Display Identifier"] as? String {
+                if let targetUUID, dispUUID.caseInsensitiveCompare(targetUUID) == .orderedSame {
+                    return spaceId
                 }
+                if dispUUID == "Main" && displayId == CGMainDisplayID() {
+                    return spaceId
+                }
+            }
+        }
+        
+        // 2. Fallback to first valid Current Space entry
+        for dict in displaySpaces {
+            if let spaceId = extractCurrentSpaceId(from: dict) {
                 return spaceId
             }
         }
         
         return activeSpaceId()
+    }
+    
+    /// Returns whether the currently active Space is a macOS native Full-Screen Space.
+    public var isCurrentSpaceFullScreen: Bool {
+        isFullScreenSpace(activeSpaceId())
+    }
+    
+    /// Returns whether the given Space ID corresponds to a macOS native Full-Screen Space.
+    public func isFullScreenSpace(_ spaceId: Int) -> Bool {
+        guard spaceId > 0 else { return false }
+        return isFullScreenSpace(UInt64(spaceId))
+    }
+    
+    /// Returns whether the given Space ID corresponds to a macOS native Full-Screen Space.
+    public func isFullScreenSpace(_ spaceId: UInt64) -> Bool {
+        guard spaceId != 0 else { return false }
+        
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - lastSpaceCacheTimestamp < spaceCacheTTL,
+           let cached = spaceFullScreenCache[spaceId] {
+            return cached
+        }
+        
+        guard let connFunc = cgsMainConnectionIDFunc,
+              let displaySpacesFunc = cgsCopyManagedDisplaySpacesFunc else {
+            return false
+        }
+        
+        let cid = connFunc()
+        guard let displaySpaces = displaySpacesFunc(cid) as? [[String: Any]] else {
+            return false
+        }
+        
+        var updatedCache: [UInt64: Bool] = [:]
+        for dict in displaySpaces {
+            if let spaces = dict["Spaces"] as? [[String: Any]] {
+                for spaceDict in spaces {
+                    guard let sid = (spaceDict["ManagedSpaceID"] as? NSNumber)?.uint64Value
+                            ?? (spaceDict["id64"] as? NSNumber)?.uint64Value else {
+                        continue
+                    }
+                    let spaceType = (spaceDict["type"] as? NSNumber)?.intValue ?? 0
+                    let hasTileManager = spaceDict["TileLayoutManager"] != nil
+                    updatedCache[sid] = (spaceType == 4) || hasTileManager || (spaceType != 0)
+                }
+            }
+            if let currentSpace = dict["Current Space"] as? [String: Any],
+               let sid = (currentSpace["ManagedSpaceID"] as? NSNumber)?.uint64Value
+                   ?? (currentSpace["id64"] as? NSNumber)?.uint64Value,
+               updatedCache[sid] == nil {
+                let spaceType = (currentSpace["type"] as? NSNumber)?.intValue ?? 0
+                let hasTileManager = currentSpace["TileLayoutManager"] != nil
+                updatedCache[sid] = (spaceType == 4) || hasTileManager || (spaceType != 0)
+            }
+        }
+        
+        spaceFullScreenCache = updatedCache
+        lastSpaceCacheTimestamp = now
+        return updatedCache[spaceId] ?? false
     }
     
     @discardableResult
@@ -107,6 +191,8 @@ public final class SpaceManager: NSObject, ObservableObject {
     }
     
     @objc private func handleSpaceChange() {
+        spaceFullScreenCache.removeAll()
+        lastSpaceCacheTimestamp = 0
         let newSpaceId = refreshCurrentSpace()
         let displayId: CGDirectDisplayID = {
             if NSScreen.screens.count > 1,

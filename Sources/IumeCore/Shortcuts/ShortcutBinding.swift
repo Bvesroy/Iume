@@ -225,24 +225,28 @@ public enum ShortcutCatalog {
             // Window Tabs & Grouping
             binding(.tabSameAppWindows, []),
             binding(.tabAllSameAppWindows, [(0x11, ctrlOptCmd)]),
-            binding(.nextTab, []),
-            binding(.prevTab, []),
+            binding(.nextTab, [(0x1E, ctrlOptCmd)]),
+            binding(.prevTab, [(0x21, ctrlOptCmd)]),
             binding(.newTab, [(0x2D, ctrlOptCmd)]),
             binding(.closeTab, [(0x0D, ctrlOptShift)]),
             binding(.detachTab, [(0x02, ctrlOptCmd)]),
             binding(.toggleTabBarPin, [(0x23, ctrlOptShift)]),
             binding(.ungroupActiveTab, [(0x20, ctrlOptShift)]),
-            binding(.selectTab1, []),
-            binding(.selectTab2, []),
-            binding(.selectTab3, []),
-            binding(.selectTab4, []),
-            binding(.selectTab5, []),
-            binding(.selectTab6, []),
-            binding(.selectTab7, []),
-            binding(.selectTab8, []),
-            binding(.selectLastTab, []),
-            binding(.moveTabLeft, []),
-            binding(.moveTabRight, []),
+            binding(.selectTab1, [(0x12, ctrlOptShiftCmd)]),
+            binding(.selectTab2, [(0x13, ctrlOptShiftCmd)]),
+            binding(.selectTab3, [(0x14, ctrlOptShiftCmd)]),
+            binding(.selectTab4, [(0x15, ctrlOptShiftCmd)]),
+            binding(.selectTab5, [(0x17, ctrlOptShiftCmd)]),
+            binding(.selectTab6, [(0x16, ctrlOptShiftCmd)]),
+            binding(.selectTab7, [(0x1A, ctrlOptShiftCmd)]),
+            binding(.selectTab8, [(0x1C, ctrlOptShiftCmd)]),
+            binding(.selectLastTab, [(0x19, ctrlOptShiftCmd)]),
+            binding(.moveTabLeft, [(0x21, ctrlOptShiftCmd)]),
+            binding(.moveTabRight, [(0x1E, ctrlOptShiftCmd)]),
+            binding(.renameTab, []),
+            binding(.toggleCollapseTabGroup, []),
+            binding(.duplicateTab, []),
+            binding(.closeOtherTabs, []),
             binding(.toggleOverview, [(0x1F, ctrlOpt)]),
         ]
 
@@ -345,7 +349,8 @@ public enum ShortcutCatalog {
              .toggleTabBarPin, .ungroupActiveTab,
              .selectTab1, .selectTab2, .selectTab3, .selectTab4,
              .selectTab5, .selectTab6, .selectTab7, .selectTab8,
-             .selectLastTab, .moveTabLeft, .moveTabRight:
+             .selectLastTab, .moveTabLeft, .moveTabRight,
+             .renameTab, .toggleCollapseTabGroup, .duplicateTab, .closeOtherTabs:
             return .tabs
         case .toggleOverview:
             return .app

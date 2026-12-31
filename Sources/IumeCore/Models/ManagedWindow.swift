@@ -15,7 +15,7 @@ public struct ManagedWindow: Identifiable, Equatable, Sendable {
     public var isPinned: Bool
     public var isFocused: Bool
     public var isMinimized: Bool
-    public var isFullscreen: Bool
+    public var isFullScreen: Bool
     public var minSize: CGSize?
     public var preferredWidth: CGFloat?
     public var lastSeen: Date
@@ -33,7 +33,7 @@ public struct ManagedWindow: Identifiable, Equatable, Sendable {
         isPinned: Bool = false,
         isFocused: Bool = false,
         isMinimized: Bool = false,
-        isFullscreen: Bool = false,
+        isFullScreen: Bool = false,
         minSize: CGSize? = nil,
         preferredWidth: CGFloat? = nil,
         lastSeen: Date = Date()
@@ -49,7 +49,7 @@ public struct ManagedWindow: Identifiable, Equatable, Sendable {
         self.isPinned = isPinned
         self.isFocused = isFocused
         self.isMinimized = isMinimized
-        self.isFullscreen = isFullscreen
+        self.isFullScreen = isFullScreen
         self.minSize = minSize
         self.preferredWidth = preferredWidth
         self.lastSeen = lastSeen

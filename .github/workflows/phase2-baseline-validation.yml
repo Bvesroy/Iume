@@ -1,0 +1,86 @@
+name: Phase 2 Baseline Validation
+
+on:
+  push:
+    branches: [ ci/phase2-baseline-validation ]
+
+jobs:
+  full-xcode-baseline:
+    name: Full Xcode Baseline Validation
+    runs-on: macos-15
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 16+ & Report Environment
+        run: |
+          XCODE_APP=$(find /Applications -maxdepth 1 -name "Xcode_16*.app" 2>/dev/null | sort -V | tail -n 1)
+          if [ -z "$XCODE_APP" ]; then
+            XCODE_APP=$(find /Applications -maxdepth 1 -name "Xcode*.app" 2>/dev/null | sort -V | tail -n 1)
+          fi
+          if [ -n "$XCODE_APP" ]; then
+            sudo xcode-select -s "$XCODE_APP"
+            echo "DEVELOPER_DIR=$XCODE_APP/Contents/Developer" >> $GITHUB_ENV
+          fi
+          echo "=== macOS ==="
+          sw_vers
+          echo "=== xcode-select ==="
+          xcode-select -p
+          echo "=== Xcode ==="
+          xcodebuild -version
+          echo "=== Swift ==="
+          swift --version
+          echo "=== SDK ==="
+          xcrun --show-sdk-version
+          xcrun --show-sdk-path
+          echo "=== Build Destinations ==="
+          xcodebuild -showdestinations -scheme Iume || true
+          echo "=== SwiftUIMacros Plugin ==="
+          find "$(xcode-select -p)" -name "*SwiftUIMacros*" 2>/dev/null || true
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+
+      - name: Build Rust Strip Engine
+        run: |
+          chmod +x ./scripts/build-rust.sh
+          ./scripts/build-rust.sh
+
+      - name: Swift Build (Debug)
+        run: |
+          mkdir -p /tmp/swift-module-cache
+          CLANG_MODULE_CACHE_PATH=/tmp/swift-module-cache \
+          swift build --disable-sandbox -c debug \
+            -Xswiftc -module-cache-path -Xswiftc /tmp/swift-module-cache \
+            -Xcc -fmodules-cache-path=/tmp/swift-module-cache
+
+      - name: Swift Build (Release)
+        if: always()
+        run: |
+          mkdir -p /tmp/swift-module-cache
+          CLANG_MODULE_CACHE_PATH=/tmp/swift-module-cache \
+          swift build --disable-sandbox -c release \
+            -Xswiftc -module-cache-path -Xswiftc /tmp/swift-module-cache \
+            -Xcc -fmodules-cache-path=/tmp/swift-module-cache
+
+      - name: Swift Test (Full Xcode Toolchain)
+        if: always()
+        run: |
+          mkdir -p /tmp/swift-module-cache
+          CLANG_MODULE_CACHE_PATH=/tmp/swift-module-cache \
+          swift test --disable-sandbox \
+            -Xswiftc -module-cache-path -Xswiftc /tmp/swift-module-cache \
+            -Xcc -fmodules-cache-path=/tmp/swift-module-cache
+
+      - name: Verify Scroll Lock Physics Invariants
+        if: always()
+        run: |
+          python3 tools/scroll_lock.py verify -v
+
+      - name: Run Unified Audit Test Suite
+        if: always()
+        run: |
+          chmod +x ./scripts/audit/run-all-tests.sh
+          bash ./scripts/audit/run-all-tests.sh

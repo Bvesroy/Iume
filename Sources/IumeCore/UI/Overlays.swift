@@ -72,8 +72,12 @@ public final class TabBarViewModel: ObservableObject {
     @Published public private(set) var isCollapsed: Bool
     @Published public private(set) var lockedWindowIds: Set<WindowId>
     @Published public private(set) var customTabTitles: [WindowId: String]
+    @Published public private(set) var customTabColors: [WindowId: String]
     @Published public private(set) var otherColumns: [(id: UUID, title: String)]
     @Published public private(set) var isCompactMode: Bool
+
+    public var onChangeTabColor: ((WindowId, UUID, String?) -> Void)?
+    public var onCreateGroup: ((WindowId, UUID) -> Void)?
 
     public init(
         columnId: UUID,
@@ -86,6 +90,7 @@ public final class TabBarViewModel: ObservableObject {
         isCollapsed: Bool = false,
         lockedWindowIds: Set<WindowId> = [],
         customTabTitles: [WindowId: String] = [:],
+        customTabColors: [WindowId: String] = [:],
         otherColumns: [(id: UUID, title: String)] = [],
         isCompactMode: Bool = false
     ) {
@@ -100,6 +105,7 @@ public final class TabBarViewModel: ObservableObject {
         self.isCollapsed = isCollapsed
         self.lockedWindowIds = lockedWindowIds
         self.customTabTitles = customTabTitles
+        self.customTabColors = customTabColors
         self.otherColumns = otherColumns
         self.isCompactMode = isCompactMode
     }
@@ -129,6 +135,10 @@ public final class TabBarViewModel: ObservableObject {
         return defaultTitle.isEmpty ? appName : defaultTitle
     }
 
+    public func customColor(for windowId: WindowId) -> Color? {
+        Color(hex: customTabColors[windowId])
+    }
+
     public func isLocked(_ windowId: WindowId) -> Bool {
         lockedWindowIds.contains(windowId)
     }
@@ -143,6 +153,7 @@ public final class TabBarViewModel: ObservableObject {
         isCollapsed: Bool = false,
         lockedWindowIds: Set<WindowId> = [],
         customTabTitles: [WindowId: String] = [:],
+        customTabColors: [WindowId: String] = [:],
         otherColumns: [(id: UUID, title: String)] = [],
         isCompactMode: Bool = false
     ) {
@@ -157,6 +168,7 @@ public final class TabBarViewModel: ObservableObject {
         if self.isCollapsed != isCollapsed { self.isCollapsed = isCollapsed }
         if self.lockedWindowIds != lockedWindowIds { self.lockedWindowIds = lockedWindowIds }
         if self.customTabTitles != customTabTitles { self.customTabTitles = customTabTitles }
+        if self.customTabColors != customTabColors { self.customTabColors = customTabColors }
         if self.otherColumns.map(\.id) != otherColumns.map(\.id) { self.otherColumns = otherColumns }
         if self.isCompactMode != isCompactMode { self.isCompactMode = isCompactMode }
     }
@@ -179,10 +191,12 @@ private extension Array where Element == ManagedWindow {
     }
 }
 
-/// Specialized NSPanel that never attempts to become key or main window,
-/// preventing AppKit key-window tracking warnings and runloop freezes when clicked.
+/// Specialized NSPanel that avoids becoming key or main window during normal
+/// clicks, preventing AppKit key-window tracking warnings and runloop freezes,
+/// while transiently allowing key focus during inline tab/group renaming.
 final class NonActivatingOverlayPanel: NSPanel {
-    override var canBecomeKey: Bool { false }
+    var allowsKeyFocus: Bool = false
+    override var canBecomeKey: Bool { allowsKeyFocus }
     override var canBecomeMain: Bool { false }
 }
 
@@ -210,10 +224,12 @@ public final class TabBarOverlayController {
     public var onToggleLockTab: ((WindowId, UUID) -> Void)?
     public var onRenameGroup: ((UUID, String) -> Void)?
     public var onChangeGroupColor: ((UUID, String?) -> Void)?
+    public var onChangeTabColor: ((WindowId, UUID, String?) -> Void)?
+    public var onCreateGroup: ((WindowId, UUID) -> Void)?
     public var onToggleCollapseGroup: ((UUID) -> Void)?
     public var onDuplicateTab: ((WindowId, UUID) -> Void)?
     
-    private var panels: [UUID: NSPanel] = [:]
+    private var panels: [UUID: NonActivatingOverlayPanel] = [:]
     private var models: [UUID: TabBarViewModel] = [:]
     private var hostingViews: [UUID: NSHostingView<TabBarView>] = [:]
     private var displayByColumn: [UUID: CGDirectDisplayID] = [:]
@@ -296,6 +312,7 @@ public final class TabBarOverlayController {
                     isCollapsed: column.isCollapsed,
                     lockedWindowIds: column.lockedWindowIds,
                     customTabTitles: column.customTabTitles,
+                    customTabColors: column.customTabColors,
                     otherColumns: otherCols,
                     isCompactMode: SettingsStore.shared.tabBarCompactMode
                 )
@@ -309,6 +326,7 @@ public final class TabBarOverlayController {
                     isCollapsed: column.isCollapsed,
                     lockedWindowIds: column.lockedWindowIds,
                     customTabTitles: column.customTabTitles,
+                    customTabColors: column.customTabColors,
                     otherColumns: otherCols,
                     isCompactMode: SettingsStore.shared.tabBarCompactMode
                 )
@@ -395,6 +413,7 @@ public final class TabBarOverlayController {
         isCollapsed: Bool = false,
         lockedWindowIds: Set<WindowId> = [],
         customTabTitles: [WindowId: String] = [:],
+        customTabColors: [WindowId: String] = [:],
         otherColumns: [(id: UUID, title: String)] = [],
         isCompactMode: Bool = false
     ) -> TabBarViewModel {
@@ -410,6 +429,7 @@ public final class TabBarOverlayController {
             isCollapsed: isCollapsed,
             lockedWindowIds: lockedWindowIds,
             customTabTitles: customTabTitles,
+            customTabColors: customTabColors,
             otherColumns: otherColumns,
             isCompactMode: isCompactMode
         )
@@ -417,7 +437,7 @@ public final class TabBarOverlayController {
         return model
     }
     
-    private func getOrCreatePanel(for columnId: UUID) -> NSPanel {
+    private func getOrCreatePanel(for columnId: UUID) -> NonActivatingOverlayPanel {
         if let existing = panels[columnId] { return existing }
         
         let panel = NonActivatingOverlayPanel(
@@ -432,6 +452,7 @@ public final class TabBarOverlayController {
         panel.hasShadow = false
         panel.isMovable = false
         panel.isReleasedWhenClosed = false
+        panel.hidesOnDeactivate = false
         panel.animationBehavior = .none
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         
@@ -488,11 +509,35 @@ public final class TabBarOverlayController {
             onChangeGroupColor: { [weak self] newHex in
                 self?.onChangeGroupColor?(columnId, newHex)
             },
+            onChangeTabColor: { [weak self] windowId, newHex in
+                if let handler = self?.onChangeTabColor {
+                    handler(windowId, columnId, newHex)
+                } else {
+                    self?.models[columnId]?.onChangeTabColor?(windowId, columnId, newHex)
+                }
+            },
+            onCreateGroup: { [weak self] windowId in
+                if let handler = self?.onCreateGroup {
+                    handler(windowId, columnId)
+                } else {
+                    self?.models[columnId]?.onCreateGroup?(windowId, columnId)
+                }
+            },
             onToggleCollapseGroup: { [weak self] in
                 self?.onToggleCollapseGroup?(columnId)
             },
             onDuplicateTab: { [weak self] windowId in
                 self?.onDuplicateTab?(windowId, columnId)
+            },
+            onEditingStateChanged: { [weak self, weak panel] isEditing in
+                guard let self, let panel else { return }
+                panel.allowsKeyFocus = isEditing
+                if isEditing {
+                    panel.makeKeyAndOrderFront(nil)
+                } else if panel.isKeyWindow {
+                    panel.resignKey()
+                }
+                _ = self
             }
         )
         let hosting = NSHostingView(rootView: rootView)
@@ -573,8 +618,11 @@ public struct TabBarView: View {
     public var onToggleLockTab: ((WindowId) -> Void)?
     public var onRenameGroup: ((String) -> Void)?
     public var onChangeGroupColor: ((String?) -> Void)?
+    public var onChangeTabColor: ((WindowId, String?) -> Void)?
+    public var onCreateGroup: ((WindowId) -> Void)?
     public var onToggleCollapseGroup: (() -> Void)?
     public var onDuplicateTab: ((WindowId) -> Void)?
+    public var onEditingStateChanged: ((Bool) -> Void)?
     
     @State private var localOrder: [WindowId] = []
     @State private var hoveredTabId: WindowId?
@@ -583,9 +631,21 @@ public struct TabBarView: View {
     @State private var draggingId: WindowId?
     @State private var dragStartIndex = 0
     @State private var dragTranslation: CGSize = .zero
+    @State private var dropTargetIndex: Int?
     @State private var isDetachIntent = false
     @State private var visibility: CGFloat = 0
+    @State private var editingTabId: WindowId?
+    @State private var editingTabText: String = ""
+    @State private var isEditingGroupName = false
+    @State private var editingGroupText: String = ""
+    @State private var isStartingInlineEdit = false
+    @FocusState private var focusedField: InlineEditField?
     @Namespace private var activeTabNamespace
+
+    private enum InlineEditField: Hashable {
+        case tab(WindowId)
+        case groupName
+    }
     
     private let tabSpacing: CGFloat = 3
     private let addButtonWidth: CGFloat = 26
@@ -614,8 +674,11 @@ public struct TabBarView: View {
         onToggleLockTab: ((WindowId) -> Void)? = nil,
         onRenameGroup: ((String) -> Void)? = nil,
         onChangeGroupColor: ((String?) -> Void)? = nil,
+        onChangeTabColor: ((WindowId, String?) -> Void)? = nil,
+        onCreateGroup: ((WindowId) -> Void)? = nil,
         onToggleCollapseGroup: (() -> Void)? = nil,
-        onDuplicateTab: ((WindowId) -> Void)? = nil
+        onDuplicateTab: ((WindowId) -> Void)? = nil,
+        onEditingStateChanged: ((Bool) -> Void)? = nil
     ) {
         self.model = model
         self.onSelectTab = onSelectTab
@@ -634,15 +697,19 @@ public struct TabBarView: View {
         self.onToggleLockTab = onToggleLockTab
         self.onRenameGroup = onRenameGroup
         self.onChangeGroupColor = onChangeGroupColor
+        self.onChangeTabColor = onChangeTabColor
+        self.onCreateGroup = onCreateGroup
         self.onToggleCollapseGroup = onToggleCollapseGroup
         self.onDuplicateTab = onDuplicateTab
+        self.onEditingStateChanged = onEditingStateChanged
     }
     
     private var orderedWindows: [ManagedWindow] {
-        let byId = Dictionary(uniqueKeysWithValues: model.windows.map { ($0.id, $0) })
         let ids = localOrder.isEmpty ? model.windows.map(\.id) : localOrder
+        let byId = Dictionary(uniqueKeysWithValues: model.windows.map { ($0.id, $0) })
+        let idSet = Set(ids)
         let ordered = ids.compactMap { byId[$0] }
-        let missing = model.windows.filter { !ids.contains($0.id) }
+        let missing = model.windows.filter { !idSet.contains($0.id) }
         let all = ordered + missing
         if model.isCollapsed {
             if let activeId = model.activeWindowId, let activeWin = all.first(where: { $0.id == activeId }) {
@@ -665,8 +732,14 @@ public struct TabBarView: View {
     
     public var body: some View {
         GeometryReader { geometry in
-            let tabWidth = computedTabWidth(availableWidth: geometry.size.width)
+            let maxBarWidth = max(120, geometry.size.width - 12)
+            let tabWidth = computedTabWidth(availableWidth: maxBarWidth)
             let compact = tabWidth < 84 || model.isCompactMode
+            let windowsToRender = orderedWindows
+            let groupPillWidth = min(124, max(64, CGFloat(model.effectiveGroupName.count) * 6.5 + 32))
+            let reserved = horizontalPadding * 2 + groupPillWidth + addButtonWidth + menuButtonWidth + tabSpacing * 3
+            let maxScrollWidth = max(60, maxBarWidth - reserved)
+            let tabsStripWidth = CGFloat(windowsToRender.count) * tabWidth + CGFloat(max(0, windowsToRender.count - 1)) * tabSpacing
             
             HStack(spacing: tabSpacing) {
                 // Group Pill / Badge (Section 7)
@@ -676,12 +749,12 @@ public struct TabBarView: View {
                     HStack(spacing: 6) {
                         Text("\(model.windows.count) tabs")
                             .font(.system(size: 11, weight: .medium))
-                            .foregroundColor(.white.opacity(0.65))
+                            .foregroundColor(.secondary)
                         Button("Expand") {
                             onToggleCollapseGroup?()
                         }
                         .buttonStyle(.plain)
-                        .font(.system(size: 11, weight: .bold))
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundColor(model.accentColor)
                     }
                     .padding(.horizontal, 4)
@@ -690,12 +763,32 @@ public struct TabBarView: View {
                     ScrollViewReader { proxy in
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: tabSpacing) {
-                                ForEach(orderedWindows) { window in
-                                    tabView(window, width: tabWidth, compact: compact)
-                                        .id(window.id)
+                                ForEach(Array(windowsToRender.enumerated()), id: \.element.id) { index, window in
+                                    tabView(
+                                        window,
+                                        index: index,
+                                        totalCount: windowsToRender.count,
+                                        width: tabWidth,
+                                        compact: compact
+                                    )
+                                    .id(window.id)
+                                }
+                            }
+                            .overlay(alignment: .leading) {
+                                if let dropIndex = dropTargetIndex, draggingId != nil, !isDetachIntent {
+                                    let xOffset: CGFloat = dropIndex >= windowsToRender.count
+                                        ? max(0, CGFloat(windowsToRender.count) * (tabWidth + tabSpacing) - tabSpacing - 1)
+                                        : max(0, CGFloat(dropIndex) * (tabWidth + tabSpacing) - tabSpacing / 2 - 1)
+                                    Capsule()
+                                        .fill(model.accentColor)
+                                        .frame(width: 2, height: 18)
+                                        .shadow(color: model.accentColor.opacity(0.65), radius: 3)
+                                        .offset(x: xOffset)
+                                        .allowsHitTesting(false)
                                 }
                             }
                         }
+                        .frame(width: min(tabsStripWidth, maxScrollWidth), height: 24)
                         .onChange(of: model.activeWindowId) { _, newActiveId in
                             if let newActiveId {
                                 withAnimation(motion.switchAnimation) {
@@ -708,25 +801,17 @@ public struct TabBarView: View {
                     addButton
                     groupMenuButton
                 }
-                
-                Spacer(minLength: 0)
             }
             .padding(.horizontal, horizontalPadding)
-            .frame(width: geometry.size.width, height: PureStripLayoutEngine.tabBarHeight, alignment: .leading)
-            .background(
-                ZStack {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(.ultraThinMaterial)
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(Color.black.opacity(0.44))
-                }
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .frame(height: PureStripLayoutEngine.tabBarHeight)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .stroke(
-                        isDetachIntent ? Color.orange.opacity(0.85) : model.accentColor.opacity(model.customColorHex != nil ? 0.35 : 0.16),
-                        lineWidth: isDetachIntent ? 1.5 : 1
+                        isDetachIntent
+                            ? Color.orange.opacity(0.85)
+                            : (model.customColorHex != nil ? model.accentColor.opacity(0.35) : Color.primary.opacity(0.14)),
+                        lineWidth: isDetachIntent ? 1.5 : 0.75
                     )
             )
             .overlay(alignment: .trailing) {
@@ -736,7 +821,8 @@ public struct TabBarView: View {
                         .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
             }
-            .shadow(color: Color.black.opacity(0.35), radius: 5, x: 0, y: 2)
+            .shadow(color: Color.black.opacity(0.15), radius: 5, x: 0, y: 1.5)
+            .frame(width: geometry.size.width, height: PureStripLayoutEngine.tabBarHeight, alignment: .center)
             .scaleEffect(1 - (1 - visibility) * (1 - motion.barHiddenScale), anchor: .top)
             .offset(y: (1 - visibility) * motion.barHiddenOffset)
             .blur(radius: (1 - visibility) * motion.barHiddenBlur)
@@ -759,6 +845,11 @@ public struct TabBarView: View {
                     }
                 }
             }
+            .onChange(of: focusedField) { _, newFocus in
+                if newFocus == nil, !isStartingInlineEdit, (editingTabId != nil || isEditingGroupName) {
+                    cancelInlineEdit()
+                }
+            }
             .animation(motion.openCloseAnimation, value: model.windows.map(\.id))
             .animation(motion.switchAnimation, value: model.activeWindowId)
         }
@@ -766,17 +857,43 @@ public struct TabBarView: View {
     
     // MARK: - Group Pill / Visual Organization (Section 7)
     
+    @ViewBuilder
     private var groupPill: some View {
-        Menu {
-            Button {
-                promptUserForText(title: "Rename Tab Group", message: "Enter a custom name for this tab group:", initialValue: model.effectiveGroupName) { newName in
-                    if let newName, !newName.trimmingCharacters(in: .whitespaces).isEmpty {
-                        onRenameGroup?(newName)
+        if isEditingGroupName {
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(model.accentColor)
+                    .frame(width: 7, height: 7)
+                TextField("", text: $editingGroupText)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundColor(.primary)
+                    .frame(minWidth: 48, maxWidth: 110)
+                    .focused($focusedField, equals: .groupName)
+                    .onSubmit {
+                        commitGroupRename()
                     }
-                }
-            } label: {
-                Label("Rename Group...", systemImage: "pencil")
+                    .onExitCommand {
+                        cancelInlineEdit()
+                    }
             }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(
+                Capsule()
+                    .fill(model.accentColor.opacity(0.16))
+            )
+            .overlay(
+                Capsule()
+                    .stroke(model.accentColor.opacity(0.65), lineWidth: 0.75)
+            )
+        } else {
+            Menu {
+                Button {
+                    beginGroupRename()
+                } label: {
+                    Label("Rename Group...", systemImage: "pencil")
+                }
             
             Menu("Group Color") {
                 Button {
@@ -820,30 +937,33 @@ public struct TabBarView: View {
             HStack(spacing: 4) {
                 Circle()
                     .fill(model.accentColor)
-                    .frame(width: 7, height: 7)
+                    .frame(width: 6.5, height: 6.5)
                 Text(model.effectiveGroupName)
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundColor(.white.opacity(0.92))
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundColor(.primary.opacity(0.88))
                     .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: 96, alignment: .leading)
                 Image(systemName: model.isCollapsed ? "chevron.right" : "chevron.down")
                     .font(.system(size: 7, weight: .bold))
-                    .foregroundColor(.white.opacity(0.60))
+                    .foregroundColor(.secondary)
             }
             .padding(.horizontal, 7)
-            .padding(.vertical, 3.5)
+            .padding(.vertical, 3)
             .background(
                 Capsule()
-                    .fill(model.accentColor.opacity(0.18))
+                    .fill(Color.primary.opacity(0.06))
             )
             .overlay(
                 Capsule()
-                    .stroke(model.accentColor.opacity(0.40), lineWidth: 0.8)
+                    .stroke(Color.primary.opacity(0.10), lineWidth: 0.5)
             )
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .buttonStyle(.plain)
         .help("Tab Group: \(model.effectiveGroupName). Click for group options.")
+        }
     }
     
     // MARK: - Status Indicators
@@ -863,11 +983,16 @@ public struct TabBarView: View {
     // MARK: - One Tab
     
     @ViewBuilder
-    private func tabView(_ window: ManagedWindow, width: CGFloat, compact: Bool) -> some View {
+    private func tabView(
+        _ window: ManagedWindow,
+        index currentIndex: Int,
+        totalCount: Int,
+        width: CGFloat,
+        compact: Bool
+    ) -> some View {
         let isActive = window.id == model.activeWindowId
         let isHovered = hoveredTabId == window.id
         let isDragging = draggingId == window.id
-        let currentIndex = orderedWindows.firstIndex(where: { $0.id == window.id }) ?? 0
         let step = width + tabSpacing
         let compensatedOffset = isDragging
             ? dragTranslation.width - CGFloat(currentIndex - dragStartIndex) * step
@@ -876,6 +1001,8 @@ public struct TabBarView: View {
         let isLocked = model.isLocked(window.id)
         let dirty = isDirty(title: window.title)
         let badgeCount = extractBadgeCount(title: window.title)
+        let tabColor = model.customColor(for: window.id)
+        let isEditingThisTab = editingTabId == window.id
         
         HStack(spacing: 5) {
             AppIconImage(bundleIdentifier: window.bundleIdentifier, size: compact ? 12 : 14)
@@ -902,16 +1029,29 @@ public struct TabBarView: View {
             if isLocked {
                 Image(systemName: "lock.fill")
                     .font(.system(size: 8))
-                    .foregroundColor(.white.opacity(0.65))
+                    .foregroundColor(.secondary)
                     .help("Tab is locked against accidental closure")
             }
             
-            if width >= 58 {
+            if isEditingThisTab {
+                TextField("", text: $editingTabText)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 11, weight: isActive ? .semibold : .regular))
+                    .foregroundColor(.primary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .focused($focusedField, equals: .tab(window.id))
+                    .onSubmit {
+                        commitTabRename(window.id)
+                    }
+                    .onExitCommand {
+                        cancelInlineEdit()
+                    }
+            } else if width >= 58 {
                 Text(displayTitle)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .font(.system(size: 11, weight: isActive ? .semibold : .regular))
-                    .foregroundColor(isActive ? .white : Color.white.opacity(0.74))
+                    .font(.system(size: 11, weight: isActive ? .medium : .regular))
+                    .foregroundColor(isActive ? .primary : .secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             
@@ -919,52 +1059,73 @@ public struct TabBarView: View {
             if isLocked {
                 Image(systemName: "lock.fill")
                     .font(.system(size: 8, weight: .bold))
-                    .foregroundColor(.white.opacity(0.40))
+                    .foregroundColor(.secondary.opacity(0.75))
                     .frame(width: 15, height: 15)
                     .help("Locked tab (cannot be closed)")
             } else {
                 Button(action: { onCloseTab(window.id) }) {
                     Image(systemName: "xmark")
-                        .font(.system(size: 8, weight: .bold))
-                        .foregroundColor(isActive || isHovered ? .white.opacity(0.92) : .white.opacity(0.48))
+                        .font(.system(size: 8, weight: .semibold))
+                        .foregroundColor(isHovered ? .primary : (isActive ? .secondary : .secondary.opacity(0.6)))
                         .frame(width: 15, height: 15)
                         .background(
-                            Circle().fill(Color.white.opacity(isHovered ? 0.22 : 0.001))
+                            Circle().fill(Color.primary.opacity(isHovered ? 0.12 : 0.001))
                         )
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
+                .opacity(isActive || isHovered || compact ? 1 : 0.65)
                 .help("Close Tab (⌃⌥⇧W)")
             }
         }
         .padding(.horizontal, compact ? 6 : 8)
-        .frame(width: width, height: 24)
+        .frame(width: width, height: 22)
         .background {
             if isActive {
                 if motion.usesMorphingHighlight {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(Color.white.opacity(0.17))
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color(nsColor: .controlBackgroundColor).opacity(0.86))
                         .matchedGeometryEffect(id: "activeTabPill", in: activeTabNamespace)
                         .shadow(
-                            color: motion.showsAccentGlow ? model.accentColor.opacity(0.50) : .clear,
-                            radius: motion.showsAccentGlow ? 7 : 0
+                            color: Color.black.opacity(0.10),
+                            radius: 2,
+                            x: 0,
+                            y: 0.5
                         )
                 } else {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(Color.white.opacity(0.17))
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color(nsColor: .controlBackgroundColor).opacity(0.86))
                 }
             } else {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(Color.white.opacity(isHovered ? 0.08 : 0.001))
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color.primary.opacity(isHovered ? 0.07 : 0.001))
             }
         }
         .overlay(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .stroke(
-                    isActive ? model.accentColor.opacity(0.92) : Color.white.opacity(isHovered ? 0.10 : 0.001),
-                    lineWidth: isActive ? 1.1 : 0.8
+                    isActive ? Color.primary.opacity(0.16) : Color.clear,
+                    lineWidth: 0.5
                 )
         )
+        .overlay(alignment: .trailing) {
+            if !isActive && currentIndex < totalCount - 1 {
+                Rectangle()
+                    .fill(Color(nsColor: .separatorColor).opacity(0.45))
+                    .frame(width: 0.5, height: 12)
+                    .offset(x: tabSpacing / 2)
+                    .allowsHitTesting(false)
+            }
+        }
+        .overlay(alignment: .top) {
+            if let tabColor {
+                Capsule()
+                    .fill(tabColor)
+                    .frame(height: 2)
+                    .padding(.horizontal, 8)
+                    .offset(y: -0.5)
+            }
+        }
         .overlay(alignment: .bottom) {
             if isActive {
                 Capsule()
@@ -972,6 +1133,15 @@ public struct TabBarView: View {
                     .frame(height: 1.8)
                     .padding(.horizontal, 7)
                     .offset(y: 1)
+            }
+        }
+        .overlay {
+            if !isEditingThisTab {
+                MiddleClickOverlay {
+                    if settings.tabMiddleClickToClose && !isLocked {
+                        onCloseTab(window.id)
+                    }
+                }
             }
         }
         .scaleEffect(isDragging ? 1.02 : 1.0)
@@ -1029,13 +1199,46 @@ public struct TabBarView: View {
             }
             
             Button {
-                promptUserForText(title: "Rename Tab", message: "Enter custom title for tab:", initialValue: displayTitle) { newTitle in
-                    if let newTitle, !newTitle.trimmingCharacters(in: .whitespaces).isEmpty {
-                        onRenameTab?(window.id, newTitle)
-                    }
-                }
+                beginTabRename(windowId: window.id, currentTitle: displayTitle)
             } label: {
                 Label("Rename Tab...", systemImage: "pencil")
+            }
+
+            Menu("Change Color") {
+                Button {
+                    if let handler = onChangeTabColor {
+                        handler(window.id, nil)
+                    } else {
+                        model.onChangeTabColor?(window.id, model.columnId, nil)
+                    }
+                } label: {
+                    Label("Clear", systemImage: model.customTabColors[window.id] == nil ? "checkmark" : "circle")
+                }
+                Divider()
+                ForEach(TabGroupColorPreset.all) { preset in
+                    Button {
+                        if let handler = onChangeTabColor {
+                            handler(window.id, preset.hex)
+                        } else {
+                            model.onChangeTabColor?(window.id, model.columnId, preset.hex)
+                        }
+                    } label: {
+                        Label(
+                            preset.name,
+                            systemImage: model.customTabColors[window.id] == preset.hex ? "checkmark.circle.fill" : "circle.fill"
+                        )
+                    }
+                }
+            }
+
+            Button {
+                if let handler = onCreateGroup {
+                    handler(window.id)
+                } else {
+                    model.onCreateGroup?(window.id, model.columnId)
+                }
+            } label: {
+                Label("Create Group", systemImage: "rectangle.stack.badge.plus")
             }
             
             if model.customTabTitles[window.id] != nil {
@@ -1062,7 +1265,7 @@ public struct TabBarView: View {
                 }
             }
             
-            if currentIndex < orderedWindows.count - 1 {
+            if currentIndex < totalCount - 1 {
                 Button {
                     onReorderTab(window.id, currentIndex + 1)
                 } label: {
@@ -1106,7 +1309,7 @@ public struct TabBarView: View {
                     Label("Close Other Tabs", systemImage: "xmark.circle")
                 }
                 
-                if currentIndex < orderedWindows.count - 1 {
+                if currentIndex < totalCount - 1 {
                     Button(role: .destructive) {
                         onCloseTabsToRight?(window.id)
                     } label: {
@@ -1153,10 +1356,10 @@ public struct TabBarView: View {
             }
         } label: {
             Image(systemName: "plus")
-                .font(.system(size: 10, weight: .bold))
-                .foregroundColor(isAddHovered ? .white : Color.white.opacity(0.78))
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundColor(isAddHovered ? .primary : .secondary)
                 .frame(width: 21, height: 21)
-                .background(Circle().fill(Color.white.opacity(isAddHovered ? 0.24 : 0.10)))
+                .background(Circle().fill(Color.primary.opacity(isAddHovered ? 0.12 : 0.05)))
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
@@ -1198,10 +1401,10 @@ public struct TabBarView: View {
             }
         } label: {
             Image(systemName: "ellipsis")
-                .font(.system(size: 10, weight: .bold))
-                .foregroundColor(isMenuHovered ? .white : Color.white.opacity(0.64))
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundColor(isMenuHovered ? .primary : .secondary)
                 .frame(width: 19, height: 21)
-                .background(Circle().fill(Color.white.opacity(isMenuHovered ? 0.18 : 0.001)))
+                .background(Circle().fill(Color.primary.opacity(isMenuHovered ? 0.10 : 0.001)))
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
@@ -1249,13 +1452,22 @@ public struct TabBarView: View {
             }
         }
         
-        guard !wantsDetach else { return }
+        guard !wantsDetach else {
+            dropTargetIndex = nil
+            return
+        }
         
         // Live reorder: the tab under the cursor swaps positions with its
         // neighbours while the rest of the strip slides out of the way.
         let step = max(1, tabWidth + tabSpacing)
         let shift = Int((value.translation.width / step).rounded())
-        let targetIndex = min(max(0, dragStartIndex + shift), max(0, localOrder.count - 1))
+        let rawTarget = dragStartIndex + shift
+        let targetIndex = min(max(0, rawTarget), max(0, localOrder.count - 1))
+        let pastLastEdge = value.translation.width > 0 &&
+            (rawTarget >= localOrder.count ||
+             (targetIndex == localOrder.count - 1 &&
+              (value.translation.width - CGFloat(targetIndex - dragStartIndex) * step) > step * 0.35))
+        dropTargetIndex = pastLastEdge ? localOrder.count : targetIndex
         guard let currentIndex = localOrder.firstIndex(of: windowId), currentIndex != targetIndex else { return }
         
         withAnimation(motion.reorderAnimation) {
@@ -1274,6 +1486,7 @@ public struct TabBarView: View {
         
         draggingId = nil
         dragTranslation = .zero
+        dropTargetIndex = nil
         withAnimation(motion.quickAnimation) {
             isDetachIntent = false
         }
@@ -1295,15 +1508,125 @@ public struct TabBarView: View {
         }
     }
     
+    // MARK: - Inline Renaming
+
+    private func beginTabRename(windowId: WindowId, currentTitle: String) {
+        isStartingInlineEdit = true
+        editingTabText = currentTitle
+        editingTabId = windowId
+        isEditingGroupName = false
+        onEditingStateChanged?(true)
+        DispatchQueue.main.async {
+            focusedField = .tab(windowId)
+            isStartingInlineEdit = false
+        }
+    }
+
+    private func beginGroupRename() {
+        isStartingInlineEdit = true
+        editingGroupText = model.effectiveGroupName
+        isEditingGroupName = true
+        editingTabId = nil
+        onEditingStateChanged?(true)
+        DispatchQueue.main.async {
+            focusedField = .groupName
+            isStartingInlineEdit = false
+        }
+    }
+
+    private func commitTabRename(_ windowId: WindowId) {
+        let trimmed = editingTabText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            onRenameTab?(windowId, trimmed)
+        }
+        cancelInlineEdit()
+    }
+
+    private func commitGroupRename() {
+        let trimmed = editingGroupText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            onRenameGroup?(trimmed)
+        }
+        cancelInlineEdit()
+    }
+
+    private func cancelInlineEdit() {
+        isStartingInlineEdit = false
+        editingTabId = nil
+        isEditingGroupName = false
+        focusedField = nil
+        onEditingStateChanged?(false)
+    }
+
     // MARK: - Metrics
     
     private func computedTabWidth(availableWidth: CGFloat) -> CGFloat {
         let count = max(1, model.windows.count)
-        let groupPillWidth: CGFloat = 80
+        let groupPillWidth = min(124, max(64, CGFloat(model.effectiveGroupName.count) * 6.5 + 32))
         let reserved = horizontalPadding * 2 + groupPillWidth + addButtonWidth + menuButtonWidth + tabSpacing * 3
         let available = max(60, availableWidth - reserved)
         let width = (available - tabSpacing * CGFloat(count - 1)) / CGFloat(count)
         return min(178, max(38, width))
+    }
+}
+
+/// Native macOS NSVisualEffectView wrapper for adaptive Light/Dark translucent tab bar chrome.
+private struct NativeTabVisualEffectBackground: NSViewRepresentable {
+    let material: NSVisualEffectView.Material
+    let blendingMode: NSVisualEffectView.BlendingMode
+
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = material
+        view.blendingMode = blendingMode
+        view.state = .active
+        return view
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        nsView.material = material
+        nsView.blendingMode = blendingMode
+        nsView.state = .active
+    }
+}
+
+/// Lightweight overlay that intercepts only middle-click (`otherMouseUp` with button 2)
+/// while passing all other mouse events straight through to SwiftUI.
+private struct MiddleClickOverlay: NSViewRepresentable {
+    let onMiddleClick: () -> Void
+
+    func makeNSView(context: Context) -> MiddleClickNSView {
+        let view = MiddleClickNSView()
+        view.onMiddleClick = onMiddleClick
+        return view
+    }
+
+    func updateNSView(_ nsView: MiddleClickNSView, context: Context) {
+        nsView.onMiddleClick = onMiddleClick
+    }
+}
+
+private final class MiddleClickNSView: NSView {
+    var onMiddleClick: (() -> Void)?
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let event = NSApp.currentEvent,
+              (event.type == .otherMouseDown || event.type == .otherMouseUp),
+              event.buttonNumber == 2 else {
+            return nil
+        }
+        return super.hitTest(point)
+    }
+
+    override func otherMouseUp(with event: NSEvent) {
+        guard event.buttonNumber == 2 else {
+            super.otherMouseUp(with: event)
+            return
+        }
+        let location = convert(event.locationInWindow, from: nil)
+        if bounds.contains(location) {
+            onMiddleClick?()
+        }
     }
 }
 
@@ -1317,6 +1640,7 @@ public final class GroupingPreviewOverlayController {
     
     private var panel: NSPanel?
     private var previewModel = GroupingPreviewModel()
+    private var dockingDismissWorkItem: DispatchWorkItem?
     
     public init() {
         setupPanel()
@@ -1334,6 +1658,7 @@ public final class GroupingPreviewOverlayController {
         p.level = .floating
         p.ignoresMouseEvents = true
         p.hasShadow = false
+        p.hidesOnDeactivate = false
         p.animationBehavior = .none
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         
@@ -1344,11 +1669,22 @@ public final class GroupingPreviewOverlayController {
         self.panel = p
     }
     
-    public func show(around frame: CGRect, title: String, appName: String, primaryScreenHeight: CGFloat) {
+    public func show(
+        around frame: CGRect,
+        title: String,
+        appName: String,
+        primaryScreenHeight: CGFloat,
+        groupColorHex: String? = nil
+    ) {
         guard let p = panel else { return }
+        dockingDismissWorkItem?.cancel()
+        dockingDismissWorkItem = nil
         
         previewModel.title = title
         previewModel.appName = appName
+        previewModel.groupColorHex = groupColorHex
+        previewModel.isDocking = false
+        previewModel.dockPulse = 1.0
         
         let cocoaFrame = CGRect(
             x: frame.minX - 4,
@@ -1375,13 +1711,70 @@ public final class GroupingPreviewOverlayController {
         targetFrame: CGRect,
         targetDisplayId: CGDirectDisplayID? = nil,
         appName: String = "Tab Group",
-        title: String = "Drop to Group as Tabs"
+        title: String = "Drop to Group as Tabs",
+        groupColorHex: String? = nil
     ) {
         let primaryScreenHeight = NSScreen.screens.first?.frame.height ?? 1080
-        show(around: targetFrame, title: title, appName: appName, primaryScreenHeight: primaryScreenHeight)
+        show(
+            around: targetFrame,
+            title: title,
+            appName: appName,
+            primaryScreenHeight: primaryScreenHeight,
+            groupColorHex: groupColorHex
+        )
+    }
+
+    public func show(
+        targetFrame: CGRect,
+        targetName: String,
+        groupColorHex: String? = nil
+    ) {
+        show(
+            targetFrame: targetFrame,
+            appName: targetName,
+            title: targetName,
+            groupColorHex: groupColorHex
+        )
+    }
+
+    /// Animates a spring scale-in and glow pulse when two windows/apps combine into a tab group.
+    public func playDockingAnimation(at targetFrame: CGRect, colorHex: String? = nil) {
+        guard let p = panel else { return }
+        dockingDismissWorkItem?.cancel()
+        dockingDismissWorkItem = nil
+
+        let primaryScreenHeight = NSScreen.screens.first?.frame.height ?? 1080
+        let cocoaFrame = CGRect(
+            x: targetFrame.minX - 4,
+            y: primaryScreenHeight - targetFrame.maxY - 4,
+            width: targetFrame.width + 8,
+            height: targetFrame.height + 8
+        )
+
+        previewModel.title = ""
+        previewModel.appName = ""
+        previewModel.groupColorHex = colorHex
+        previewModel.isDocking = true
+        previewModel.dockPulse = 0.0
+
+        p.setFrame(cocoaFrame, display: false)
+        p.alphaValue = 1.0
+        p.orderFrontRegardless()
+
+        DispatchQueue.main.async { [weak self] in
+            self?.previewModel.dockPulse = 1.0
+        }
+
+        let item = DispatchWorkItem { [weak self] in
+            self?.hide()
+        }
+        dockingDismissWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.36, execute: item)
     }
     
     public func hide() {
+        dockingDismissWorkItem?.cancel()
+        dockingDismissWorkItem = nil
         guard let p = panel, p.isVisible else { return }
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = 0.15
@@ -1391,6 +1784,7 @@ public final class GroupingPreviewOverlayController {
                 guard let self = self, let p = self.panel else { return }
                 if p.alphaValue == 0.0 {
                     p.orderOut(nil)
+                    self.previewModel.isDocking = false
                 }
             }
         })
@@ -1401,6 +1795,13 @@ public final class GroupingPreviewOverlayController {
 public final class GroupingPreviewModel: ObservableObject {
     @Published public var title: String = ""
     @Published public var appName: String = ""
+    @Published public var groupColorHex: String? = nil
+    @Published public var isDocking: Bool = false
+    @Published public var dockPulse: CGFloat = 1.0
+
+    public var accentColor: Color {
+        Color(hex: groupColorHex) ?? Color.accentColor
+    }
 }
 
 public struct GroupingPreviewView: View {
@@ -1411,39 +1812,53 @@ public struct GroupingPreviewView: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .stroke(
                     LinearGradient(
-                        colors: [Color.accentColor.opacity(0.9), Color.accentColor.opacity(0.4)],
+                        colors: [
+                            model.accentColor.opacity(model.isDocking ? 0.98 : 0.9),
+                            model.accentColor.opacity(model.isDocking ? 0.65 : 0.4)
+                        ],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     ),
-                    lineWidth: 3
+                    lineWidth: model.isDocking ? 3.5 : 3
                 )
-                .shadow(color: Color.accentColor.opacity(0.45), radius: 8, x: 0, y: 0)
+                .shadow(
+                    color: model.accentColor.opacity(model.isDocking ? 0.72 : 0.45),
+                    radius: model.isDocking ? 14 : 8,
+                    x: 0,
+                    y: 0
+                )
             
-            VStack {
-                HStack(spacing: 6) {
-                    Image(systemName: "rectangle.stack.badge.plus")
-                        .font(.system(size: 11, weight: .bold))
-                    Text("Drop to Group as Tab with \(model.title.isEmpty ? model.appName : model.title)")
-                        .font(.system(size: 11, weight: .semibold))
-                        .lineLimit(1)
+            if !model.isDocking {
+                VStack {
+                    HStack(spacing: 6) {
+                        Image(systemName: "rectangle.stack.badge.plus")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(model.accentColor)
+                        Text("Drop to Group as Tab with \(model.title.isEmpty ? model.appName : model.title)")
+                            .font(.system(size: 11, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(
+                        Capsule()
+                            .fill(Color.black.opacity(0.82))
+                    )
+                    .overlay(
+                        Capsule()
+                            .stroke(model.accentColor.opacity(0.80), lineWidth: 1.2)
+                    )
+                    .shadow(color: Color.black.opacity(0.5), radius: 6, x: 0, y: 2)
+                    .padding(.top, 14)
+                    
+                    Spacer()
                 }
-                .foregroundColor(.white)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(
-                    Capsule()
-                        .fill(Color.black.opacity(0.82))
-                )
-                .overlay(
-                    Capsule()
-                        .stroke(Color.accentColor.opacity(0.80), lineWidth: 1.2)
-                )
-                .shadow(color: Color.black.opacity(0.5), radius: 6, x: 0, y: 2)
-                .padding(.top, 14)
-                
-                Spacer()
             }
         }
+        .scaleEffect(model.isDocking ? (0.94 + 0.06 * model.dockPulse) : 1.0)
+        .opacity(model.isDocking ? Double(0.35 + 0.65 * model.dockPulse) : 1.0)
+        .animation(.spring(response: 0.28, dampingFraction: 0.72), value: model.dockPulse)
         .padding(4)
         .allowsHitTesting(false)
     }
@@ -1474,6 +1889,8 @@ public final class DimmingOverlayController {
         p.level = .normal
         p.ignoresMouseEvents = true
         p.hasShadow = false
+        p.hidesOnDeactivate = false
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         
         let view = DimmingVeilView()
         p.contentView = NSHostingView(rootView: view)

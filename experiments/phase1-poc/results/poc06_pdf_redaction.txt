@@ -1,0 +1,13 @@
+== POC 06 permanent PDF redaction ==
+source: pages=2 PDFKitContainsSecret=true pdftotextContainsSecret=true
+APPROACH A (visual overlay): PDFKitContainsSecret=true pdftotextContainsSecret=true  ← text still extractable
+APPROACH B (burn-in page 1, copy page 2):
+  pages=2 (source 2)
+  PDFKitContainsSecret=false pdftotextContainsSecret=false
+  public text on rasterised page present as text? PDFKit=false (expected false: page 1 is an image)
+  page 2 text still selectable? PDFKit=true pdftotext=true
+  size: 16525 → 55237 bytes
+  page1 extracted string after burn-in: ""
+  page1 media box preserved: 612x792
+APPROACH C (CGPDFContext redraw + black rect): pdftotextContainsSecret=true  ← vector redraw keeps text operators
+redacted page 1 thumbnail written to results/poc06_redacted_page1.png

@@ -106,7 +106,8 @@ public final class FootprintPreviewOverlayController: ObservableObject {
         p.hasShadow = true
         p.level = .floating
         p.ignoresMouseEvents = true
-        p.collectionBehavior = [.canJoinAllSpaces, .transient, .ignoresCycle]
+        p.hidesOnDeactivate = false
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
         p.contentView = hosting
         self.panel = p
     }
@@ -323,7 +324,8 @@ public final class RadialMenuOverlayController: ObservableObject {
         p.backgroundColor = .clear
         p.hasShadow = true
         p.level = .popUpMenu
-        p.collectionBehavior = [.canJoinAllSpaces, .transient, .ignoresCycle]
+        p.hidesOnDeactivate = false
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
         p.contentView = hosting
         self.panel = p
     }
@@ -486,7 +488,8 @@ public final class CustomGridOverlayController: ObservableObject {
         p.titlebarAppearsTransparent = true
         p.isMovableByWindowBackground = true
         p.level = .floating
-        p.collectionBehavior = [.canJoinAllSpaces, .transient]
+        p.hidesOnDeactivate = false
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
         p.contentView = hosting
         self.panel = p
     }
