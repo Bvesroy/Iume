@@ -225,8 +225,9 @@ struct LoopLayoutTests {
         #expect(last.minX - third.maxX == gap)
 
         // The next-cycle copy of the second column is the one following the seam,
-        // so it is parked on the right edge (not the left).
-        #expect(second.minX == 988)
+        // so it is parked on the right edge (not the left). With default
+        // offScreenPeekSliverWidth = 0, it remains at its continuous strip x (1150).
+        #expect(second.minX == 1150)
         #expect(computation.parkedWindowIds.contains(windowId(2)))
         #expect(computation.targetFrames.count == windows.count)
         #expect(Set(computation.targetFrames.keys) == Set(windows.keys))

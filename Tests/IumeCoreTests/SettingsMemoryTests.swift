@@ -8,12 +8,16 @@ final class SettingsMemoryTests: XCTestCase {
     
     override func setUp() async throws {
         try await super.setUp()
-        fixture = IsolatedSettingsFixture()
+        await MainActor.run {
+            fixture = IsolatedSettingsFixture()
+        }
     }
     
     override func tearDown() async throws {
-        fixture.cleanup()
-        fixture = nil
+        await MainActor.run {
+            fixture?.cleanup()
+            fixture = nil
+        }
         try await super.tearDown()
     }
     

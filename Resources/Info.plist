@@ -28,6 +28,10 @@
     <string>Iume requires Accessibility permissions to organize application windows into a smooth scrolling strip.</string>
     <key>NSAccessibilityUsageDescription</key>
     <string>Iume uses macOS Accessibility to position, size, and navigate your desktop windows.</string>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>Iume uses Screen Recording to capture live window previews and thumbnails.</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.utilities</string>
     <key>NSSupportsAutomaticGraphicsSwitching</key>
     <true/>
     <key>NSHumanReadableCopyright</key>

@@ -5,48 +5,272 @@ on:
     branches: [ main ]
   pull_request:
     branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   build-and-test:
     name: Build & Test on macOS
     runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      SWIFT_MODULE_CACHE: /tmp/swift-module-cache
+      CLANG_MODULE_CACHE_PATH: /tmp/swift-module-cache
+
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
 
-      - name: Select Xcode 16 (Swift 6)
+      - name: Select Xcode 16+ & Record Build Provenance
+        id: toolchain
+        shell: bash
         run: |
-          XCODE_APP=$(find /Applications -maxdepth 1 -name "Xcode_16*.app" 2>/dev/null | sort -V | tail -n 1)
-          if [ -n "$XCODE_APP" ]; then
-            echo "Selecting Xcode: $XCODE_APP"
-            sudo xcode-select -s "$XCODE_APP"
-            echo "DEVELOPER_DIR=$XCODE_APP/Contents/Developer" >> $GITHUB_ENV
+          set -euo pipefail
+
+          BEST_XCODE=""
+          BEST_VER=""
+
+          for candidate in /Applications/Xcode*.app; do
+            [ -d "$candidate/Contents/Developer" ] || continue
+            ver="$(DEVELOPER_DIR="$candidate/Contents/Developer" xcodebuild -version 2>/dev/null | awk '/^Xcode /{print $2; exit}' || true)"
+            major="${ver%%.*}"
+            if [[ "$major" =~ ^[0-9]+$ ]] && [ "$major" -ge 16 ]; then
+              if [ -z "$BEST_VER" ] || [ "$(printf '%s\n%s\n' "$BEST_VER" "$ver" | sort -V | tail -n 1)" = "$ver" ]; then
+                BEST_VER="$ver"
+                BEST_XCODE="$candidate"
+              fi
+            fi
+          done
+
+          if [ -z "$BEST_XCODE" ]; then
+            echo "::error::No Xcode 16+ installation found under /Applications" >&2
+            exit 1
           fi
+
+          DEV_DIR="$BEST_XCODE/Contents/Developer"
+          sudo xcode-select -s "$DEV_DIR"
+          export DEVELOPER_DIR="$DEV_DIR"
+
+          COMMIT_SHA="$(git rev-parse HEAD)"
+          SHORT_SHA="$(git rev-parse --short=7 HEAD)"
+          SDK_VERSION="$(xcrun --sdk macosx --show-sdk-version)"
+          SDK_PATH="$(xcrun --sdk macosx --show-sdk-path)"
+
+          echo "DEVELOPER_DIR=$DEV_DIR" >> "$GITHUB_ENV"
+          echo "XCODE_VERSION=$BEST_VER" >> "$GITHUB_ENV"
+          echo "MACOSX_SDK_VERSION=$SDK_VERSION" >> "$GITHUB_ENV"
+          echo "COMMIT_SHA=$COMMIT_SHA" >> "$GITHUB_ENV"
+          echo "SHORT_SHA=$SHORT_SHA" >> "$GITHUB_ENV"
+
+          echo "=== Build Provenance ==="
+          echo "Selected Xcode:   $BEST_XCODE"
+          echo "DEVELOPER_DIR:    $DEV_DIR"
+          echo "Commit SHA:       $COMMIT_SHA (short: $SHORT_SHA)"
+          echo "macOS Version:"
+          sw_vers
+          echo "Architecture:     $(uname -m)"
+          echo "Xcode Version:"
+          xcodebuild -version
+          echo "xcode-select -p:  $(xcode-select -p)"
+          echo "Swift Version:"
           swift --version
+          echo "SDK Version:      $SDK_VERSION"
+          echo "SDK Path:         $SDK_PATH"
+
+      - name: Verify SwiftUIMacros Plugin in Selected Xcode Toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ "${DEVELOPER_DIR:-}" != */Xcode*.app/Contents/Developer ]] || [ ! -d "$DEVELOPER_DIR" ]; then
+            echo "::error::DEVELOPER_DIR is not set to a valid Xcode.app/Contents/Developer: ${DEVELOPER_DIR:-<unset>}" >&2
+            exit 1
+          fi
+
+          SWIFTUI_MACROS=""
+          for plugin_dir in \
+            "$DEVELOPER_DIR"/Toolchains/*/usr/lib/swift/host/plugins \
+            "$DEVELOPER_DIR"/Platforms/MacOSX.platform/Developer/usr/lib/swift/host/plugins \
+            "$DEVELOPER_DIR"/Platforms/MacOSX.platform/Developer/SDKs/*/usr/lib/swift/host/plugins; do
+            if [ -d "$plugin_dir" ]; then
+              matches="$(find "$plugin_dir" -maxdepth 3 -name "*SwiftUIMacros*" 2>/dev/null || true)"
+              if [ -n "$matches" ]; then
+                SWIFTUI_MACROS="${SWIFTUI_MACROS}${SWIFTUI_MACROS:+$'\n'}${matches}"
+              fi
+            fi
+          done
+
+          if [ -z "$SWIFTUI_MACROS" ]; then
+            SWIFTUI_MACROS="$(find "$DEVELOPER_DIR/Toolchains" "$DEVELOPER_DIR/Platforms/MacOSX.platform" -name "*SwiftUIMacros*" 2>/dev/null || true)"
+          fi
+
+          if [ -z "$SWIFTUI_MACROS" ]; then
+            echo "::error::Required SwiftUIMacros plugin not found inside selected Xcode toolchain ($DEVELOPER_DIR)" >&2
+            exit 1
+          fi
+
+          echo "Verified SwiftUIMacros plugin:"
+          echo "$SWIFTUI_MACROS"
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin, x86_64-apple-darwin
 
+      - name: Cache Cargo & Rust Target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            crates/iume_engine/target
+          key: ${{ runner.os }}-cargo-${{ env.XCODE_VERSION }}-${{ hashFiles('crates/iume_engine/Cargo.lock', 'crates/iume_engine/Cargo.toml', 'Package.swift') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-${{ env.XCODE_VERSION }}-
+
+      - name: Cache SwiftPM & Clang Module Cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            .build
+            /tmp/swift-module-cache
+          key: ${{ runner.os }}-swiftpm-${{ env.XCODE_VERSION }}-${{ env.MACOSX_SDK_VERSION }}-${{ hashFiles('Package.swift', 'Package.resolved', 'crates/iume_engine/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-swiftpm-${{ env.XCODE_VERSION }}-${{ env.MACOSX_SDK_VERSION }}-
+
       - name: Build Rust Strip Engine
+        shell: bash
         run: |
+          set -euo pipefail
           chmod +x ./scripts/build-rust.sh
           ./scripts/build-rust.sh
 
-      - name: Build Iume Swift Package
+      - name: Run Rust Engine Tests
+        shell: bash
         run: |
-          mkdir -p /tmp/swift-module-cache
-          CLANG_MODULE_CACHE_PATH=/tmp/swift-module-cache \
+          set -euo pipefail
+          cargo test --release --manifest-path crates/iume_engine/Cargo.toml
+
+      - name: Build Iume Swift Package (Debug)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$SWIFT_MODULE_CACHE"
+          swift build --disable-sandbox -c debug \
+            -Xswiftc -module-cache-path -Xswiftc "$SWIFT_MODULE_CACHE" \
+            -Xcc -fmodules-cache-path="$SWIFT_MODULE_CACHE"
+
+      - name: Build Iume Swift Package (Release)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$SWIFT_MODULE_CACHE"
           swift build --disable-sandbox -c release \
-            -Xswiftc -module-cache-path -Xswiftc /tmp/swift-module-cache \
-            -Xcc -fmodules-cache-path=/tmp/swift-module-cache
+            -Xswiftc -module-cache-path -Xswiftc "$SWIFT_MODULE_CACHE" \
+            -Xcc -fmodules-cache-path="$SWIFT_MODULE_CACHE"
+
+      - name: Run SwiftPM Test Suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist "$SWIFT_MODULE_CACHE"
+          {
+            echo "=== Iume CI Test Report ==="
+            echo "Commit:  $COMMIT_SHA"
+            echo "Xcode:   $XCODE_VERSION"
+            echo "SDK:     $MACOSX_SDK_VERSION"
+            echo ""
+            echo "=== swift test (IumeCoreTests) ==="
+          } > dist/test-report.txt
+          swift test --disable-sandbox \
+            -Xswiftc -module-cache-path -Xswiftc "$SWIFT_MODULE_CACHE" \
+            -Xcc -fmodules-cache-path="$SWIFT_MODULE_CACHE" \
+            2>&1 | tee -a dist/test-report.txt
 
       - name: Verify Scroll Lock Physics Invariants
+        shell: bash
         run: |
-          python3 tools/scroll_lock.py verify -v
+          set -euo pipefail
+          {
+            echo ""
+            echo "=== Scroll Lock Verification ==="
+          } >> dist/test-report.txt
+          python3 tools/scroll_lock.py verify -v 2>&1 | tee -a dist/test-report.txt
 
       - name: Run Unified Audit Test Suite
+        shell: bash
         run: |
+          set -euo pipefail
+          {
+            echo ""
+            echo "=== Unified Audit Test Suite ==="
+          } >> dist/test-report.txt
           chmod +x ./scripts/audit/run-all-tests.sh
-          bash ./scripts/audit/run-all-tests.sh
+          ./scripts/audit/run-all-tests.sh 2>&1 | tee -a dist/test-report.txt
+
+      - name: Package Debug & Release CI Artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x ./scripts/package-ci.sh
+
+          ./scripts/package-ci.sh \
+            --config debug \
+            --skip-build \
+            --output-dir dist/debug \
+            --test-report dist/test-report.txt
+
+          ./scripts/package-ci.sh \
+            --config release \
+            --skip-build \
+            --output-dir dist/release \
+            --test-report dist/test-report.txt
+
+          for cfg in debug release; do
+            if [ "$cfg" = "release" ]; then
+              zip_name="Iume.app.zip"
+            else
+              zip_name="Iume-${cfg}.app.zip"
+            fi
+            for required in \
+              "dist/${cfg}/${zip_name}" \
+              "dist/${cfg}/build-metadata.json" \
+              "dist/${cfg}/test-report.txt" \
+              "dist/${cfg}/SHA256SUMS.txt"; do
+              if [ ! -f "$required" ]; then
+                echo "::error::Missing packaged CI artifact file: $required" >&2
+                exit 1
+              fi
+            done
+          done
+
+      - name: Upload Debug CI Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: iume-debug-${{ env.SHORT_SHA }}
+          path: |
+            dist/debug/Iume-debug.app.zip
+            dist/debug/build-metadata.json
+            dist/debug/test-report.txt
+            dist/debug/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload Release CI Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: iume-release-${{ env.SHORT_SHA }}
+          path: |
+            dist/release/Iume.app.zip
+            dist/release/build-metadata.json
+            dist/release/test-report.txt
+            dist/release/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14

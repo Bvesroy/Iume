@@ -340,8 +340,16 @@ struct SlidingPhysicsTests {
     func wheelInterruptsCoast() {
         let controller = makeController(maxOffset: 5000)
         let previousNatural = SettingsStore.shared.trackpadNaturalScroll
+        let previousFreeze = SettingsStore.shared.freezeOnRelease
+        let previousInertial = SettingsStore.shared.inertialScrolling
         SettingsStore.shared.trackpadNaturalScroll = false
-        defer { SettingsStore.shared.trackpadNaturalScroll = previousNatural }
+        SettingsStore.shared.freezeOnRelease = false
+        SettingsStore.shared.inertialScrolling = true
+        defer {
+            SettingsStore.shared.trackpadNaturalScroll = previousNatural
+            SettingsStore.shared.freezeOnRelease = previousFreeze
+            SettingsStore.shared.inertialScrolling = previousInertial
+        }
         let clock = MotionClock()
 
         controller.enqueueScroll(dx: 40, dy: 0, phase: 1, momentumPhase: 0, flags: [])
@@ -362,8 +370,16 @@ struct SlidingPhysicsTests {
     func liftEventFlush() {
         let controller = makeController(maxOffset: 5000)
         let previousNatural = SettingsStore.shared.trackpadNaturalScroll
+        let previousFreeze = SettingsStore.shared.freezeOnRelease
+        let previousInertial = SettingsStore.shared.inertialScrolling
         SettingsStore.shared.trackpadNaturalScroll = false
-        defer { SettingsStore.shared.trackpadNaturalScroll = previousNatural }
+        SettingsStore.shared.freezeOnRelease = false
+        SettingsStore.shared.inertialScrolling = true
+        defer {
+            SettingsStore.shared.trackpadNaturalScroll = previousNatural
+            SettingsStore.shared.freezeOnRelease = previousFreeze
+            SettingsStore.shared.inertialScrolling = previousInertial
+        }
         let clock = MotionClock()
 
         controller.enqueueScroll(dx: 40, dy: 0, phase: 1, momentumPhase: 0, flags: [])

@@ -506,7 +506,7 @@ struct WindowTabGroupingTests {
             visibleFrame: visibleFrame
         )
         #expect(scrolled[col1.id]?.isParked == true)
-        #expect(scrolled[col1.id]?.frame.minX == 20 - 600 + engine.offScreenPeekSliverWidth)
+        #expect(scrolled[col1.id]?.frame.minX == -980.0)
         #expect(scrolled[col2.id]?.isParked == false)
     }
 

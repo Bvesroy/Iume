@@ -221,7 +221,8 @@ struct LayoutEngineTests {
         // Let's test with viewport offset = 410:
         // win3 colScreenX = 410, maxX = 500 -> win3 extends outside right (410 + 400 = 810).
         // If viewport = 0: win3 logical is 820 >= 500 - 14 (486) -> parked right!
-        let computation = engine.computeLayout(
+        let sliverParkingEngine = LayoutEngine(windowGap: 10, defaultColumnWidthRatio: 0.5, defaultMinimumColumnWidth: 400, offScreenPeekSliverWidth: 12.0)
+        let computation = sliverParkingEngine.computeLayout(
             columns: cols,
             windows: windows,
             focusedColumnIndex: 0,
@@ -393,7 +394,8 @@ struct LayoutEngineTests {
             WindowColumn(windowIds: [win2], width: 700),
             WindowColumn(windowIds: [win3], width: 700)
         ]
-        let off = engine.computeLayout(
+        let sliverOffEngine = LayoutEngine(windowGap: 10, defaultColumnWidthRatio: 0.5, offScreenPeekSliverWidth: 12.0)
+        let off = sliverOffEngine.computeLayout(
             columns: fullyOffCols,
             windows: windows,
             focusedColumnIndex: 0,
